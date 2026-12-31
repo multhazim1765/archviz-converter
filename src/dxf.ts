@@ -19,6 +19,16 @@ export interface PlanLabel {
   layer: string;
 }
 
+export interface PlanMeta {
+  materialTheme?: string;
+  materialText?: string;
+  wallHeightFt?: number;
+  roofType?: 'flat' | 'terrace' | 'pitched';
+  color?: string;
+}
+
+export interface PlanCircle { center: [number, number]; radius: number; layer: string }
+
 export interface ParsedDxf {
   /** Wall-candidate segments, in feet. */
   walls: Segment[];
@@ -34,6 +44,8 @@ export interface ParsedDxf {
   /** How the unit factor was determined. */
   unitSource: 'dxf-insunits' | 'assumed-feet';
   warnings: string[];
+  meta: PlanMeta;
+  circles: PlanCircle[];
 }
 
 const INSUNITS_TO_FEET: Record<number, number> = {
@@ -157,6 +169,8 @@ export function parseDxf(text: string): ParsedDxf {
   const windowSegs: Segment[] = [];
   const otherSegs: Segment[] = [];
   const labels: PlanLabel[] = [];
+  const meta: PlanMeta = {};
+  const circles: PlanCircle[] = [];
 
   const addSegment = (layer: string, x1: number, y1: number, x2: number, y2: number) => {
     const seg: Segment = { start: [f(x1), f(y1)], end: [f(x2), f(y2)], layer };
@@ -236,11 +250,25 @@ export function parseDxf(text: string): ParsedDxf {
       case 'MTEXT': {
         flushPolyline(false);
         const raw = str(e, 1).replace(/\\P/g, ' ').replace(/\{[^}]*\}/g, '').trim();
+        const mat = raw.match(/material\s*[:=]\s*(.+)/i);
+        if (mat) meta.materialText = mat[1].trim();
+        const hgt = raw.match(/(?:wall\s*)?height\s*[:=]\s*([0-9.]+)\s*(ft|feet|m|mm)?/i);
+        if (hgt) { const v = parseFloat(hgt[1]); meta.wallHeightFt = /^(m|mm)$/i.test(hgt[2] ?? '') ? (hgt[2].toLowerCase() === 'm' ? v * 3.28084 : v / 304.8) : v; }
+        const roof = raw.match(/roof\s*[:=]\s*(pitched|sloped|terrace|flat)/i);
+        if (roof) meta.roofType = /pitched|sloped/i.test(roof[1]) ? 'pitched' : roof[1].toLowerCase() as 'terrace' | 'flat';
+        const col = raw.match(/colou?r\s*[:=]\s*(#[0-9a-f]{6}|[a-z]+)/i);
+        if (col) meta.color = col[1];
         // Keep room-name-like labels; drop dimensions, areas, grid bubbles, titles.
         const roomLike =
           raw.length >= 3 && raw.length <= 28 && /[A-Za-z]{3,}/.test(raw) &&
           !/(m²|mm|overall|not for construction|sample plan)/i.test(raw);
         if (roomLike) { const [lx, ly] = xf(num(e, 10), num(e, 20)); labels.push({ text: raw, at: [f(lx), f(ly)], layer }); }
+        break;
+      }
+      case 'CIRCLE': {
+        flushPolyline(false);
+        const [cx, cy] = xf(num(e, 10), num(e, 20));
+        circles.push({ center: [f(cx), f(cy)], radius: Math.abs(f(num(e, 40))), layer });
         break;
       }
       case 'INSERT': {
@@ -273,7 +301,7 @@ export function parseDxf(text: string): ParsedDxf {
     walls = otherSegs;
     warnings.push('No WALL layer found — every line was treated as a wall. Check the 2D preview carefully.');
   } else if (otherSegs.length > 0) {
-    warnings.push(`${otherSegs.length} line(s) on non-wall layers were ignored.`);
+    warnings.push(`${otherSegs.length} detail line(s) on non-wall layers (stairs/furniture/garden/fixtures) were read for 3D details.`);
   }
   if (doorSegs.length === 0) warnings.push('No door layer found — no door openings will be cut.');
   if (windowSegs.length === 0) warnings.push('No window layer found — no window openings will be cut.');
@@ -286,6 +314,66 @@ export function parseDxf(text: string): ParsedDxf {
     const [minX, maxX, minY, maxY] = [Math.min(...xs) - 2, Math.max(...xs) + 2, Math.min(...ys) - 2, Math.max(...ys) + 2];
     keptLabels = labels.filter((l) => l.at[0] >= minX && l.at[0] <= maxX && l.at[1] >= minY && l.at[1] <= maxY);
   }
-  const details = otherSegs.filter((s) => !/(DIMS|GRID|BORDER|PATT|HATCH|TEXT|ANNO)/i.test(s.layer));
-  return { walls, doors: doorSegs, windows: windowSegs, labels: keptLabels, details, unitFactorToFeet, unitSource, warnings };
+  let details = otherSegs.filter((s) => !/(DIMS|GRID|BORDER|PATT|HATCH|TEXT|ANNO)/i.test(s.layer));
+  // Sheet splitting: real drawing sheets put plan + elevations + sections
+  // side by side. Cluster walls by proximity; keep the cluster that looks
+  // like the floor plan (room labels + furniture + openings), ignore the rest.
+  let finalWalls = walls;
+  let finalDoors = doorSegs;
+  let finalWindows = windowSegs;
+  let finalLabels = keptLabels;
+  let finalCircles = circles;
+  if (walls.length > 20) {
+    const parent = walls.map((_, i) => i);
+    const find = (a: number): number => (parent[a] === a ? a : (parent[a] = find(parent[a])));
+    const gap = 12;
+    for (let i = 0; i < walls.length; i++) {
+      for (let j = i + 1; j < walls.length; j++) {
+        const a = walls[i]; const b = walls[j];
+        const dx = Math.max(0, Math.max(Math.min(a.start[0], a.end[0]), Math.min(b.start[0], b.end[0])) -
+          Math.min(Math.max(a.start[0], a.end[0]), Math.max(b.start[0], b.end[0])));
+        const dy = Math.max(0, Math.max(Math.min(a.start[1], a.end[1]), Math.min(b.start[1], b.end[1])) -
+          Math.min(Math.max(a.start[1], a.end[1]), Math.max(b.start[1], b.end[1])));
+        if (dx < gap && dy < gap) parent[find(i)] = find(j);
+      }
+    }
+    const clusters = new Map<number, Segment[]>();
+    walls.forEach((w, i) => {
+      const arr = clusters.get(find(i)) ?? [];
+      arr.push(w);
+      clusters.set(find(i), arr);
+    });
+    if (clusters.size > 1) {
+      const allXs = walls.flatMap((s) => [s.start[0], s.end[0]]);
+      const totalW = Math.max(...allXs) - Math.min(...allXs);
+      let best: { segs: Segment[]; bbox: [number, number, number, number]; score: number } | null = null;
+      for (const segs of clusters.values()) {
+        if (segs.length < 20) continue;
+        const xs = segs.flatMap((s) => [s.start[0], s.end[0]]);
+        const ys = segs.flatMap((s) => [s.start[1], s.end[1]]);
+        const bbox: [number, number, number, number] = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+        if (bbox[2] - bbox[0] < 15 || bbox[3] - bbox[1] < 15) continue; // symbol/detail, not a plan
+        const inside = (x: number, y: number) => x >= bbox[0] - 4 && x <= bbox[2] + 4 && y >= bbox[1] - 4 && y <= bbox[3] + 4;
+        const labelScore = keptLabels.filter((l) => inside(l.at[0], l.at[1])).length * 12;
+        const furnScore = details.filter((s) => /FURN/i.test(s.layer) && inside((s.start[0] + s.end[0]) / 2, (s.start[1] + s.end[1]) / 2)).length;
+        const openScore = [...doorSegs, ...windowSegs].filter((s) => inside((s.start[0] + s.end[0]) / 2, (s.start[1] + s.end[1]) / 2)).length;
+        const score = labelScore + furnScore + openScore + segs.length;
+        if (!best || score > best.score) best = { segs, bbox, score };
+      }
+      if (best && best.bbox[2] - best.bbox[0] < totalW * 0.75) {
+        const [x0, y0, x1, y1] = best.bbox;
+        const pad = 8;
+        const inBox = (x: number, y: number) => x >= x0 - pad && x <= x1 + pad && y >= y0 - pad && y <= y1 + pad;
+        const segIn = (s: Segment) => inBox((s.start[0] + s.end[0]) / 2, (s.start[1] + s.end[1]) / 2);
+        finalWalls = best.segs;
+        finalDoors = doorSegs.filter(segIn);
+        finalWindows = windowSegs.filter(segIn);
+        details = details.filter(segIn);
+        finalLabels = keptLabels.filter((l) => inBox(l.at[0], l.at[1]));
+        finalCircles = circles.filter((c) => inBox(c.center[0], c.center[1]));
+        warnings.push(`Drawing sheet detected (${clusters.size} drawings side by side) — floor plan selected (${(x1 - x0).toFixed(1)} x ${(y1 - y0).toFixed(1)} ft), elevations/sections ignored.`);
+      }
+    }
+  }
+  return { walls: finalWalls, doors: finalDoors, windows: finalWindows, labels: finalLabels, details, unitFactorToFeet, unitSource, warnings, meta, circles: finalCircles };
 }

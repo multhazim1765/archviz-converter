@@ -1,5 +1,7 @@
 import * as THREE from 'three';
+import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import type { HouseConfig, OpeningConfig, WallConfig } from './house';
+import { themeById, type MaterialTheme } from './materials';
 
 export type ViewMode = 'orbit' | 'dollhouse' | 'walk';
 
@@ -12,6 +14,9 @@ export class Viewer {
   private config: HouseConfig | null = null;
   private mode: ViewMode = 'orbit';
   private floorFilter: string | null = null; // null = all floors
+  private theme: MaterialTheme = themeById('premium-marble');
+  private showFurniture = true;
+  private showGarden = true;
   private clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 1000);
   private raf = 0;
   private keys = new Set<string>();
@@ -124,6 +129,13 @@ export class Viewer {
     }
   }
 
+  /** Export the current 3D model as GLB (for Blender/SketchUp/web). */
+  async exportGlb(): Promise<Blob> {
+    const exporter = new GLTFExporter();
+    const result = await exporter.parseAsync(this.group, { binary: true });
+    return new Blob([result as ArrayBuffer], { type: 'model/gltf-binary' });
+  }
+
   private applyVisibility() {
     for (const child of this.group.children) {
       const levelId = child.userData.levelId as string | undefined;
@@ -145,10 +157,18 @@ export class Viewer {
     this.group.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (mesh.isMesh) {
-        (mesh.material as THREE.Material).clippingPlanes = planes;
+        (mesh.material as THREE.Material).clippingPlanes = mesh.userData.detail ? null : planes;
       }
     });
   }
+
+  /** Switch material theme live (premium finishes or clay/no-material). */
+  setMaterialTheme(id: string) {
+    this.theme = themeById(id);
+    if (this.config) { const c = this.config; this.load(c); }
+  }
+  setShowFurniture(show: boolean) { this.showFurniture = show; if (this.config) this.load(this.config); }
+  setShowGarden(show: boolean) { this.showGarden = show; if (this.config) this.load(this.config); }
 
   load(config: HouseConfig) {
     this.config = config;
@@ -183,6 +203,26 @@ export class Viewer {
         ctx.strokeStyle = 'rgba(60,58,52,0.35)';
         ctx.lineWidth = 2;
         ctx.strokeRect(1, 1, 254, 254);
+      } else if (kind === 'marble') {
+        ctx.strokeStyle = 'rgba(120,110,95,0.5)';
+        for (let i = 0; i < 14; i++) {
+          ctx.lineWidth = 1 + Math.random() * 2;
+          ctx.beginPath();
+          let x = Math.random() * 256; let y = 0;
+          ctx.moveTo(x, y);
+          while (y < 256) { x += (Math.random() - 0.5) * 40; y += 24; ctx.lineTo(x, y); }
+          ctx.stroke();
+        }
+        ctx.strokeStyle = 'rgba(90,80,65,0.4)'; ctx.lineWidth = 2; ctx.strokeRect(1, 1, 254, 254);
+      } else if (kind === 'wood') {
+        for (let i = 0; i < 4; i++) {
+          ctx.fillStyle = `rgba(0,0,0,${0.05 + i * 0.03})`;
+          ctx.fillRect(0, i * 64, 256, 64);
+          ctx.strokeStyle = 'rgba(60,35,15,0.6)'; ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.moveTo(0, i * 64); ctx.lineTo(256, i * 64); ctx.stroke();
+          ctx.strokeStyle = 'rgba(255,230,200,0.15)'; ctx.lineWidth = 1;
+          for (let j = 0; j < 6; j++) { const y = i * 64 + 8 + j * 10; ctx.beginPath(); ctx.moveTo(0, y); ctx.bezierCurveTo(80, y + 3, 170, y - 3, 256, y); ctx.stroke(); }
+        }
       } else if (kind === 'plaster') {
         ctx.fillStyle = 'rgba(0,0,0,0.03)';
         for (let i = 0; i < 300; i++) ctx.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
@@ -196,37 +236,90 @@ export class Viewer {
       textureCache.set(kind, tex);
       return tex;
     };
+    const theme = this.theme;
     const mat = (id: string) => {
-      const def = config.materials.find((m) => m.id === id);
-      const color = def?.color ?? '#cccccc';
+      const color = id === 'wall-exterior' ? theme.wallExterior
+        : id === 'wall-interior' ? theme.wallInterior
+        : id === 'floor' ? theme.floor : theme.slab;
+      const texKind = id === 'floor' ? theme.floorTexture
+        : id.startsWith('wall') ? theme.wallTexture : 'stone';
       return new THREE.MeshStandardMaterial({
-        color, roughness: def?.roughness ?? 0.9,
-        map: makeTexture(def?.textureType ?? 'none', color),
+        color, roughness: theme.roughness,
+        map: theme.clay ? undefined : makeTexture(texKind, color),
       });
     };
 
     // ground + floor
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(w + 60, d + 60),
-      new THREE.MeshStandardMaterial({ color: '#7d9b5e', roughness: 1 }),
+      new THREE.MeshStandardMaterial({ color: theme.clay ? '#d8d8d8' : '#7d9b5e', roughness: 1 }),
     );
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -0.51;
     ground.receiveShadow = true;
     this.group.add(ground);
 
+    // Footprint test: ray-cast parity against this level's walls so
+    // L-shaped plans / open terraces do not get a full rectangle slab.
+    const insideFootprint = (levelId: string, x: number, z: number): boolean => {
+      let crossings = 0;
+      for (const wall of config.walls) {
+        if (wall.levelId !== levelId || !wall.isExterior) continue;
+        const [x1, z1] = wall.start;
+        const [x2, z2] = wall.end;
+        if (Math.abs(z2 - z1) < 0.01) continue;
+        if ((z1 > z) === (z2 > z)) continue;
+        const xi = x1 + ((z - z1) / (z2 - z1)) * (x2 - x1);
+        if (xi > x) crossings++;
+      }
+      return crossings % 2 === 1;
+    };
     for (const slab of config.slabs) {
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, slab.thickness, d), mat(slab.topMaterial));
-      mesh.position.set(0, slab.elevation - slab.thickness / 2, 0);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
+      const levelWalls = config.walls.filter((x) => x.levelId === slab.levelId);
+      const cellSize = 1.5;
+      const tiles: Array<[number, number]> = [];
+      for (let gx = cellSize / 2; gx < w; gx += cellSize) {
+        for (let gz = cellSize / 2; gz < d; gz += cellSize) {
+          const nearWall = levelWalls.some((wall) => {
+            const dx = wall.end[0] - wall.start[0];
+            const dz = wall.end[1] - wall.start[1];
+            const len2 = dx * dx + dz * dz || 1;
+            const tt = Math.max(0, Math.min(1, ((gx - wall.start[0]) * dx + (gz - wall.start[1]) * dz) / len2));
+            return Math.hypot(gx - (wall.start[0] + tt * dx), gz - (wall.start[1] + tt * dz)) < 1.4;
+          });
+          if (nearWall || insideFootprint(slab.levelId, gx, gz)) tiles.push([gx, gz]);
+        }
+      }
+      const useTiles = tiles.length > 0 && tiles.length < (w / cellSize) * (d / cellSize) * 0.92;
+      let mesh: THREE.Object3D;
+      if (useTiles) {
+        const inst = new THREE.InstancedMesh(
+          new THREE.BoxGeometry(cellSize + 0.02, slab.thickness, cellSize + 0.02),
+          mat(slab.topMaterial), tiles.length,
+        );
+        const m4 = new THREE.Matrix4();
+        tiles.forEach(([gx, gz], i) => {
+          m4.makeTranslation(gx - w / 2, slab.elevation - slab.thickness / 2, gz - d / 2);
+          inst.setMatrixAt(i, m4);
+        });
+        inst.castShadow = true;
+        inst.receiveShadow = true;
+        mesh = inst;
+      } else {
+        const box = new THREE.Mesh(new THREE.BoxGeometry(w, slab.thickness, d), mat(slab.topMaterial));
+        box.position.set(0, slab.elevation - slab.thickness / 2, 0);
+        box.castShadow = true;
+        box.receiveShadow = true;
+        mesh = box;
+      }
       mesh.userData.levelId = slab.id.endsWith('slab-roof') ? 'roof' : slab.levelId;
       this.group.add(mesh);
       if (slab.id.endsWith('slab-roof')) this.roof = mesh;
-      // Clear joint: dark fascia band around each slab edge.
+      // Clear joint: dark fascia band around each slab edge (rectangular slabs).
+      if (useTiles) continue;
       const fascia = new THREE.Mesh(
         new THREE.BoxGeometry(w + 0.24, 0.22, d + 0.24),
-        new THREE.MeshStandardMaterial({ color: '#4c463c', roughness: 0.85 }),
+        new THREE.MeshStandardMaterial({ color: theme.trim, roughness: 0.85 }),
       );
       fascia.position.set(0, slab.elevation - slab.thickness + 0.11, 0);
       fascia.userData.levelId = mesh.userData.levelId;
@@ -245,12 +338,18 @@ export class Viewer {
     }
     // Minute details: stair steps, fixtures, railings, columns.
     const detailMats: Record<string, THREE.Material> = {
-      'stair-step': new THREE.MeshStandardMaterial({ color: '#6f675a', roughness: 0.9 }),
-      fixture: new THREE.MeshStandardMaterial({ color: '#cbbfa8', roughness: 0.8 }),
-      railing: new THREE.MeshStandardMaterial({ color: '#4a4a4a', roughness: 0.5, metalness: 0.6 }),
+      'stair-step': new THREE.MeshStandardMaterial({ color: theme.clay ? '#c9c9c9' : '#6f675a', roughness: 0.9 }),
+      fixture: new THREE.MeshStandardMaterial({ color: theme.clay ? '#d4d4d4' : '#cbbfa8', roughness: 0.8 }),
+      railing: new THREE.MeshStandardMaterial({ color: theme.clay ? '#bcbcbc' : '#4a4a4a', roughness: 0.5, metalness: theme.clay ? 0 : 0.6 }),
       column: mat('wall-exterior'),
+      furniture: new THREE.MeshStandardMaterial({ color: theme.furniture, roughness: 0.7 }),
+      garden: new THREE.MeshStandardMaterial({ color: theme.clay ? '#d0d0d0' : '#5e8f4a', roughness: 1 }),
+      tree: new THREE.MeshStandardMaterial({ color: theme.clay ? '#c6c6c6' : '#3f7a34', roughness: 1 }),
+      pool: new THREE.MeshStandardMaterial({ color: theme.clay ? '#cfcfcf' : '#2e9fd8', roughness: 0.15, transparent: true, opacity: 0.85 }),
     };
     for (const detail of config.details ?? []) {
+      if (detail.kind === 'furniture' && !this.showFurniture) continue;
+      if ((detail.kind === 'garden' || detail.kind === 'tree') && !this.showGarden) continue;
       const dx = detail.end[0] - detail.start[0];
       const dz = detail.end[1] - detail.start[1];
       const len = Math.hypot(dx, dz);
@@ -268,7 +367,22 @@ export class Viewer {
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.userData.levelId = detail.levelId;
+      mesh.userData.detail = true;
       this.group.add(mesh);
+      if (detail.kind === 'tree') {
+        const trunk = mesh;
+        trunk.scale.set(0.18, 0.45, 0.18);
+        trunk.position.y = detail.baseElevation + detail.height * 0.22;
+        const canopy = new THREE.Mesh(
+          new THREE.SphereGeometry(Math.max(1.6, detail.depth * 0.9), 14, 10),
+          detailMats.tree,
+        );
+        canopy.position.set(mesh.position.x, detail.baseElevation + detail.height * 0.78, mesh.position.z);
+        canopy.castShadow = true;
+        canopy.userData.levelId = detail.levelId;
+        canopy.userData.detail = true;
+        this.group.add(canopy);
+      }
       if (detail.kind === 'stair-step') {
         // Step nosing edge so each tread reads clearly.
         const nosing = new THREE.Mesh(
@@ -283,10 +397,41 @@ export class Viewer {
         this.group.add(nosing);
       }
     }
+    if (config.roofType === 'pitched') {
+      const topY = Math.max(...config.levels.map((l) => l.ceilingElevation)) + 0.5;
+      const ridgeH = Math.min(w, d) * 0.3;
+      const over = 1.2;
+      const hw = w / 2 + over;
+      const hd = d / 2 + over;
+      const verts = new Float32Array([
+        -hw, topY, -hd, hw, topY, -hd, hw, topY + ridgeH, 0,
+        -hw, topY, -hd, hw, topY + ridgeH, 0, -hw, topY + ridgeH, 0,
+        hw, topY, hd, -hw, topY, hd, -hw, topY + ridgeH, 0,
+        hw, topY, hd, -hw, topY + ridgeH, 0, hw, topY + ridgeH, 0,
+        -hw, topY, hd, -hw, topY, -hd, -hw, topY + ridgeH, 0,
+        hw, topY, -hd, hw, topY, hd, hw, topY + ridgeH, 0,
+      ]);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+      geo.computeVertexNormals();
+      const roofMesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+        color: theme.roof, roughness: 0.9, side: THREE.DoubleSide,
+      }));
+      roofMesh.castShadow = true;
+      roofMesh.userData.levelId = 'roof';
+      this.group.add(roofMesh);
+      this.roof = roofMesh;
+    }
     // Clear joints: vertical corner trims so wall junctions read cleanly.
     const totalH = Math.max(...config.levels.map((l) => l.ceilingElevation), 10);
-    const trimMat = new THREE.MeshStandardMaterial({ color: '#6b6252', roughness: 0.8 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: theme.trim, roughness: 0.8 });
     for (const [cx, cz] of [[-w / 2, -d / 2], [w / 2, -d / 2], [w / 2, d / 2], [-w / 2, d / 2]] as const) {
+      const px = cx + w / 2;
+      const pz = cz + d / 2;
+      const hasWall = config.walls.some((wall) =>
+        Math.hypot(wall.start[0] - px, wall.start[1] - pz) < 1.5 ||
+        Math.hypot(wall.end[0] - px, wall.end[1] - pz) < 1.5);
+      if (!hasWall) continue;
       const trim = new THREE.Mesh(new THREE.BoxGeometry(0.32, totalH, 0.32), trimMat);
       trim.position.set(cx, totalH / 2, cz);
       trim.castShadow = true;
@@ -343,7 +488,7 @@ export class Viewer {
         // Door leaf, shown open at an angle, hinged at the opening start.
         const leaf = new THREE.Mesh(
           new THREE.BoxGeometry(o.width, o.height, 0.12),
-          new THREE.MeshStandardMaterial({ color: '#8a5a33', roughness: 0.65 }),
+          new THREE.MeshStandardMaterial({ color: this.theme.door, roughness: 0.65 }),
         );
         const hingeX = wall.start[0] + ux * o.offset - plotW / 2;
         const hingeZ = wall.start[1] + uz * o.offset - plotD / 2;

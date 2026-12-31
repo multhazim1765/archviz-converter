@@ -79,7 +79,9 @@ export interface SlabConfig {
 export interface DetailConfig {
   id: string;
   levelId: string;
-  kind: 'stair-step' | 'fixture' | 'railing' | 'column';
+  kind: 'stair-step' | 'fixture' | 'railing' | 'column' | 'furniture' | 'garden' | 'tree' | 'pool';
+  color?: string;
+  label?: string;
   start: Point2D;
   end: Point2D;
   /** Top height above the level floor, feet. */
@@ -117,6 +119,8 @@ export interface HouseConfig {
   furniture: unknown[];
   /** Minute details from the diagram: stair steps, fixtures, railings, columns. */
   details: DetailConfig[];
+  roofType?: 'flat' | 'terrace' | 'pitched';
+  materialTheme?: string;
   materials: MaterialDef[];
 }
 
@@ -431,16 +435,105 @@ export function buildHouseConfig(parsed: ParsedDxf, opts: BuildOptions): BuildRe
     if (/COLUMN|COL/.test(layer)) { kind = 'column'; height = opts.wallHeightFt; }
     else if (/RAIL|BALUST/.test(layer)) { kind = 'railing'; height = 3.5; }
     else if (/STAIR|STEP/.test(layer)) { kind = 'fixture'; height = 0.55; }
-    else if (/FURN|FIXT|SANIT|KITCH|COUNTER|WARDROBE/.test(layer) && len <= 12) kind = 'fixture';
+    else if (/POOL|WATER/.test(layer)) { kind = 'pool'; height = 0.4; }
+    else if (/GARDEN|LANDSCAPE|LAWN|GREEN|SITE/.test(layer)) { kind = 'garden'; height = 0.35; }
+    else if (/FURN|BED|SOFA|TABLE|CHAIR|WARDROBE/.test(layer) && len <= 16) {
+      kind = 'furniture';
+      const mid: [number, number] = [(s.start[0] + s.end[0]) / 2, (s.start[1] + s.end[1]) / 2];
+      const near = parsed.labels
+        .map((l) => ({ l, d: Math.hypot(l.at[0] - mid[0], l.at[1] - mid[1]) }))
+        .sort((a, b) => a.d - b.d)[0];
+      const name = near && near.d < 7 ? near.l.text.toUpperCase() : layer;
+      height = /WARDROBE|SHELF/.test(name) ? 6.5 : /BED/.test(name) ? 1.9 : /SOFA/.test(name) ? 2.6
+        : /DINING|TABLE|DESK/.test(name) ? 2.5 : /TV/.test(name) ? 2 : 2.3;
+    }
+    else if (/FIXT|SANIT|KITCH|COUNTER/.test(layer) && len <= 12) kind = 'fixture';
     else if (len >= 1 && len <= 5) kind = 'fixture'; // small minute lines: counters, sanitary, shelves
     if (!kind) continue; // long lines are parking/driveway/annotation, not objects
     details.push({
       id: `${levelId}-detail-${details.length + 1}`, levelId, kind,
       start: [s.start[0] * m - minX, s.start[1] * m - minZ],
       end: [s.end[0] * m - minX, s.end[1] * m - minZ],
-      height, depth: kind === 'column' ? 1 : 0.35, baseElevation: elevation,
+      height, depth: kind === 'column' ? 1 : kind === 'furniture' ? 0.9 : kind === 'garden' ? 0.8 : 0.35, baseElevation: elevation,
     });
   }
+
+  // Group furniture line-work into pieces (sofa/bed/table footprints),
+  // instead of one chunky box per line.
+  {
+    const furn = details.filter((x) => x.kind === 'furniture' || x.kind === 'pool');
+    const rest = details.filter((x) => x.kind !== 'furniture' && x.kind !== 'pool');
+    const cell = 7;
+    const groups = new Map<string, typeof furn>();
+    for (const f of furn) {
+      const cx = Math.floor(((f.start[0] + f.end[0]) / 2) / cell);
+      const cz = Math.floor(((f.start[1] + f.end[1]) / 2) / cell);
+      const key = `${cx},${cz}`;
+      const arr = groups.get(key) ?? [];
+      arr.push(f);
+      groups.set(key, arr);
+    }
+    const pieces: typeof furn = [];
+    for (const group of groups.values()) {
+      // connected components by bbox proximity within the cell
+      const used = new Set<number>();
+      for (let i = 0; i < group.length; i++) {
+        if (used.has(i)) continue;
+        const comp = [group[i]];
+        used.add(i);
+        let grew = true;
+        while (grew) {
+          grew = false;
+          const xs = comp.flatMap((x) => [x.start[0], x.end[0]]);
+          const zs = comp.flatMap((x) => [x.start[1], x.end[1]]);
+          const [x0, x1, z0, z1] = [Math.min(...xs) - 0.7, Math.max(...xs) + 0.7, Math.min(...zs) - 0.7, Math.max(...zs) + 0.7];
+          if (x1 - x0 > 13 || z1 - z0 > 13) break;
+          for (let j = 0; j < group.length; j++) {
+            if (used.has(j)) continue;
+            const mx = (group[j].start[0] + group[j].end[0]) / 2;
+            const mz = (group[j].start[1] + group[j].end[1]) / 2;
+            if (mx >= x0 && mx <= x1 && mz >= z0 && mz <= z1) { comp.push(group[j]); used.add(j); grew = true; }
+          }
+        }
+        const xs = comp.flatMap((x) => [x.start[0], x.end[0]]);
+        const zs = comp.flatMap((x) => [x.start[1], x.end[1]]);
+        const [x0, x1, z0, z1] = [Math.min(...xs), Math.max(...xs), Math.min(...zs), Math.max(...zs)];
+        const bw = Math.max(0.8, x1 - x0);
+        const bd = Math.max(0.8, z1 - z0);
+        if (bw > 14 || bd > 14) { pieces.push(...comp); continue; }
+        const horizontal = bw >= bd;
+        pieces.push({
+          id: `${levelId}-${comp[0].kind}-${pieces.length + 1}`, levelId, kind: comp[0].kind,
+          start: horizontal ? [x0, (z0 + z1) / 2] : [(x0 + x1) / 2, z0],
+          end: horizontal ? [x1, (z0 + z1) / 2] : [(x0 + x1) / 2, z1],
+          height: Math.max(...comp.map((x) => x.height)),
+          depth: horizontal ? bd : bw,
+          baseElevation: elevation,
+        });
+      }
+    }
+    details.length = 0;
+    details.push(...rest, ...pieces);
+  }
+  for (const c of parsed.circles ?? []) {
+    const layer = c.layer.toUpperCase();
+    const isTree = /TREE|GARDEN|LANDSCAPE|PLANT/.test(layer);
+    const isColumn = /COLUMN|COL/.test(layer);
+    if (!isTree && !isColumn) continue;
+    details.push({
+      id: `${levelId}-${isTree ? 'tree' : 'column'}-${details.length + 1}`, levelId,
+      kind: isTree ? 'tree' : 'column',
+      start: [c.center[0] * m - minX - c.radius * m, c.center[1] * m - minZ],
+      end: [c.center[0] * m - minX + c.radius * m, c.center[1] * m - minZ],
+      height: isTree ? 9 : opts.wallHeightFt,
+      depth: Math.max(0.6, c.radius * 2 * m), baseElevation: elevation,
+      label: isTree ? 'Tree' : 'Column',
+    });
+  }
+  const furnCount = details.filter((x) => x.kind === 'furniture').length;
+  if (furnCount) warnings.push(`Furniture from 2D: ${furnCount} piece(s) built in 3D.`);
+  const gardenCount = details.filter((x) => x.kind === 'garden' || x.kind === 'tree').length;
+  if (gardenCount) warnings.push(`Garden from 2D: ${gardenCount} element(s) built in 3D.`);
 
   const config: HouseConfig = {
     project: {
@@ -494,7 +587,7 @@ export interface FloorInput { parsed: ParsedDxf; name: string }
  */
 export function buildBuildingConfig(
   floors: FloorInput[],
-  opts: BuildOptions & { terrace?: boolean },
+  opts: BuildOptions & { terrace?: boolean; roofType?: 'flat' | 'terrace' | 'pitched' },
 ): BuildResult {
   if (floors.length === 0) throw new Error('Upload at least one floor plan DXF.');
   const floorHeight = opts.wallHeightFt + 0.5;
@@ -546,6 +639,7 @@ export function buildBuildingConfig(
     walls,
     openings: built.flatMap((b) => b.config.openings),
     details: built.flatMap((b) => b.config.details),
+    roofType: opts.roofType ?? (opts.terrace ? 'terrace' : 'flat'),
     slabs,
   };
   return { config, warnings, bounds: { minX: 0, minZ: 0, maxX: width, maxZ: depth } };

@@ -3,6 +3,8 @@ import { parseDxf, type ParsedDxf } from './dxf';
 import { buildBuildingConfig, type FloorInput, type HouseConfig } from './house';
 import { sampleDxf } from './sample';
 import { Viewer, type ViewMode } from './viewer';
+import { configToDxf, configToObj } from './export';
+import { MATERIAL_THEMES, themeFromText } from './materials';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -11,6 +13,18 @@ let floors: FloorInput[] = [];
 let projectName = 'Generated Plan';
 let lastConfig: HouseConfig | null = null;
 const viewer = new Viewer($<HTMLCanvasElement>('view3d'));
+const themeSelect = $<HTMLSelectElement>('materialTheme');
+for (const theme of MATERIAL_THEMES) {
+  const opt = document.createElement('option');
+  opt.value = theme.id;
+  opt.textContent = theme.name;
+  themeSelect.appendChild(opt);
+}
+themeSelect.addEventListener('change', () => viewer.setMaterialTheme(themeSelect.value));
+$<HTMLInputElement>('showFurniture').addEventListener('change', (e) =>
+  viewer.setShowFurniture((e.target as HTMLInputElement).checked));
+$<HTMLInputElement>('showGarden').addEventListener('change', (e) =>
+  viewer.setShowGarden((e.target as HTMLInputElement).checked));
 
 function drawPlan2d(p: ParsedDxf) {
   const canvas = $<HTMLCanvasElement>('plan2d');
@@ -66,6 +80,25 @@ function loadFloors(inputs: FloorInput[], name: string) {
   floors = inputs;
   parsed = inputs[0]?.parsed ?? null;
   showParsed(name);
+  // Auto-update settings from the uploaded 2D itself.
+  const detected: string[] = [];
+  const metas = inputs.map((f) => f.parsed.meta);
+  const materialText = metas.find((x) => x.materialText)?.materialText;
+  const themeId = materialText ? themeFromText(materialText) : undefined;
+  if (themeId) { themeSelect.value = themeId; viewer.setMaterialTheme(themeId); detected.push(`Material: ${materialText}`); }
+  const height = metas.find((x) => x.wallHeightFt)?.wallHeightFt;
+  if (height) { $<HTMLInputElement>('wallHeight').value = String(Math.round(height * 10) / 10); detected.push(`Wall height: ${height.toFixed(1)} ft`); }
+  const roofMeta = metas.find((x) => x.roofType)?.roofType;
+  const terraceFile = inputs.some((f) => /terrace/i.test(f.name) ||
+    f.parsed.labels.some((l) => /terrace|stair|lift machine/i.test(l.text)) && /terrace/i.test(f.name));
+  if (roofMeta) { $<HTMLSelectElement>('roofType').value = roofMeta; detected.push(`Roof: ${roofMeta}`); }
+  else if (terraceFile) { $<HTMLSelectElement>('roofType').value = 'terrace'; detected.push('Roof: terrace (terrace floor detected)'); }
+  const furn = inputs.reduce((n, f) => n + f.parsed.details.filter((d) => /FURN|BED|SOFA|TABLE|WARDROBE/i.test(d.layer)).length, 0);
+  if (furn) detected.push(`Furniture lines: ${furn}`);
+  const garden = inputs.reduce((n, f) => n + f.parsed.details.filter((d) => /GARDEN|LANDSCAPE|LAWN/i.test(d.layer)).length
+    + f.parsed.circles.filter((c) => /TREE|GARDEN|PLANT/i.test(c.layer)).length, 0);
+  if (garden) detected.push(`Garden elements: ${garden}`);
+  $('autoDetected').textContent = detected.length ? `Auto-detected from 2D → ${detected.join(' · ')}` : '';
   if (inputs.length > 1) {
     $('stats').innerHTML += `<br>Floors: ${inputs.map((f) => f.name).join(' → ')}`;
   }
@@ -85,6 +118,7 @@ $<HTMLInputElement>('file').addEventListener('change', async (e) => {
   try {
     const inputs: FloorInput[] = [];
     for (const file of files) {
+      if (/\.dwg$/i.test(file.name)) throw new Error('DWG received. Direct DWG reading is coming (ACadSharp); for now Save As DXF in AutoCAD and upload that.');
       inputs.push({ parsed: parseDxf(await file.text()), name: file.name.replace(/\.dxf$/i, '') });
     }
     loadFloors(inputs, files.length > 1 ? `${files.length} floors` : inputs[0].name);
@@ -97,7 +131,7 @@ $('sample').addEventListener('click', () => loadText(sampleDxf(), 'Sample House 
 
 $('sampleBuilding').addEventListener('click', () => {
   const inputs = ['Ground Floor', 'Floor 1', 'Floor 2'].map((name) => ({ parsed: parseDxf(sampleDxf()), name }));
-  $<HTMLInputElement>('terrace').checked = true;
+  $<HTMLSelectElement>('roofType').value = 'terrace';
   loadFloors(inputs, 'Sample Building — 3 floors + terrace');
 });
 
@@ -109,9 +143,12 @@ $('generate').addEventListener('click', () => {
       scaleMultiplier: parseFloat($<HTMLInputElement>('scale').value) || 1,
       wallHeightFt: parseFloat($<HTMLInputElement>('wallHeight').value) || 10,
       wallThicknessFt: 0.75,
-      terrace: $<HTMLInputElement>('terrace').checked,
+      terrace: $<HTMLSelectElement>('roofType').value === 'terrace',
+      roofType: $<HTMLSelectElement>('roofType').value as 'flat' | 'terrace' | 'pitched',
     });
+    config.materialTheme = themeSelect.value;
     lastConfig = config;
+    viewer.setMaterialTheme(themeSelect.value);
     viewer.load(config);
     viewer.setFloor(null);
     const floorBar = $('floorBar');
@@ -150,6 +187,23 @@ document.querySelectorAll<HTMLButtonElement>('#toolbar .mode').forEach((btn) => 
     btn.classList.add('active');
     viewer.setMode(btn.dataset.mode as ViewMode);
   });
+});
+
+const download = (blob: Blob, name: string) => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+$('downloadObj').addEventListener('click', () => {
+  if (lastConfig) download(new Blob([configToObj(lastConfig)], { type: 'text/plain' }), 'archviz-model.obj');
+});
+$('downloadDxf').addEventListener('click', () => {
+  if (lastConfig) download(new Blob([configToDxf(lastConfig)], { type: 'application/dxf' }), 'archviz-plan.dxf');
+});
+$('downloadGlb').addEventListener('click', async () => {
+  download(await viewer.exportGlb(), 'archviz-model.glb');
 });
 
 $('downloadJson').addEventListener('click', () => {

@@ -15,7 +15,7 @@
         <section>
           <h2>1 · 2D plan</h2>
           <label class="upload" for="file">Upload DXF file(s) — one per floor</label>
-          <input id="file" type="file" accept=".dxf" multiple hidden />
+          <input id="file" type="file" accept=".dxf,.dwg" multiple hidden />
           <button id="sample" class="secondary">Load sample plan (30′ × 20′)</button>
           <button id="sampleBuilding" class="secondary">Load sample building (3 floors + terrace)</button>
           <p class="hint">ASCII DXF with walls on a <code>WALL</code> layer, openings on
@@ -29,7 +29,19 @@
           <label>Scale correction ×
             <input id="scale" type="number" step="0.01" min="0.001" value="1" />
           </label>
-          <label><input id="terrace" type="checkbox" /> Open terrace with parapet on top</label>
+          <label>Roof type
+            <select id="roofType">
+              <option value="flat">Flat roof slab</option>
+              <option value="terrace">Open terrace + parapet</option>
+              <option value="pitched">Pitched (sloped) roof</option>
+            </select>
+          </label>
+          <label>Material theme
+            <select id="materialTheme"></select>
+          </label>
+          <label><input id="showFurniture" type="checkbox" checked /> Furniture (from 2D)</label>
+          <label><input id="showGarden" type="checkbox" checked /> Garden &amp; trees (from 2D)</label>
+          <p id="autoDetected" class="hint"></p>
           <label>Wall height (ft)
             <input id="wallHeight" type="number" step="0.5" min="6" max="20" value="10" />
           </label>
@@ -39,6 +51,9 @@
         <section id="exportSection" hidden>
           <h2>3 · Export</h2>
           <button id="downloadJson" class="secondary">Download HouseConfig JSON</button>
+          <button id="downloadObj" class="secondary">Download 3D OBJ</button>
+          <button id="downloadGlb" class="secondary">Download 3D GLB</button>
+          <button id="downloadDxf" class="secondary">Download layered DXF plan</button>
         </section>
       </aside>
       <div id="stage">

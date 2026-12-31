@@ -79,3 +79,27 @@ one task at a time and update this file when done.
       fixtures/railings/columns extruded, door leaves shown open, window
       mullions + sills. Dollhouse mode clips walls at half height so
       stairs/rooms inside are visible. Verified on G+6 (8 steps/floor).
+- [x] TASK-012 (2027-01-01, Jarvis): planto3D parity features Aham asked
+      for: roof types (flat/terrace/pitched — planto3D has no roof),
+      exports OBJ + GLB + layered DXF + JSON, DWG upload accepted with
+      clear conversion guidance (direct DWG via ACadSharp later),
+      multi-floor already one conversion. Screenshot verified.
+- [x] TASK-013 (2027-01-01, Jarvis): material themes (9: premium marble/
+      teak, luxury dark, modern concrete, classic cream, terracotta,
+      coastal white, sandstone, clay/without-material) with live switch
+      preview; furniture + garden/trees from 2D layers with toggles;
+      DXF meta tags MATERIAL:/WALL HEIGHT:/ROOF:/COLOUR: auto-update UI
+      (terrace floor also auto-selects terrace roof); perfect-requirement
+      sample DXF (material+height+roof+furniture+garden+stairs+columns)
+      verified end-to-end with screenshots incl. clay switch.
+- [x] TASK-014 (2027-01-01, Jarvis): Aham uploaded 3BHK first floor and
+      output was wrong: full-rectangle slab over L-shaped plan/open
+      terrace + chunky per-line furniture. Fixed: footprint-tiled slabs
+      (exterior-wall parity), furniture grouped into pieces (277 lines
+      -> 54 pieces), corner trims only at real corners. Verified with
+      his exact file, screenshots.
+- [x] TASK-015 (2027-01-01, Jarvis): villa sheet file (plan+elevations+
+      sections side by side, 244 ft wide) converted wrong. Added sheet
+      splitting: cluster walls, pick floor-plan cluster by labels/
+      furniture/openings, ignore elevations. Pool layer -> blue water.
+      Verified: plan 59.1x48.4 ft selected from 5 drawings.
