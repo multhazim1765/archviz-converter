@@ -12,6 +12,7 @@ export class Viewer {
   private config: HouseConfig | null = null;
   private mode: ViewMode = 'orbit';
   private floorFilter: string | null = null; // null = all floors
+  private clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 1000);
   private raf = 0;
   private keys = new Set<string>();
   private dragging = false;
@@ -30,6 +31,7 @@ export class Viewer {
   constructor(private canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     this.renderer.shadowMap.enabled = true;
+    this.renderer.localClippingEnabled = true;
     this.camera = new THREE.PerspectiveCamera(55, 1, 0.1, 1000);
     this.scene.background = new THREE.Color('#87b5d9');
     this.scene.add(this.group);
@@ -129,6 +131,23 @@ export class Viewer {
       child.visible = this.floorFilter === null ? true : levelId === this.floorFilter;
     }
     if (this.roof && this.mode === 'dollhouse') this.roof.visible = false;
+    // Dollhouse cut: clip walls at half height so stairs/rooms inside are visible.
+    if (this.config) {
+      const level = this.floorFilter
+        ? this.config.levels.find((l) => l.id === this.floorFilter)
+        : undefined;
+      const cutY = level
+        ? level.elevation + Math.min(4.5, level.clearHeight * 0.55)
+        : Math.max(...this.config.levels.map((l) => l.ceilingElevation)) - 5.5;
+      this.clipPlane.constant = cutY;
+    }
+    const planes = this.mode === 'dollhouse' ? [this.clipPlane] : null;
+    this.group.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.isMesh) {
+        (mesh.material as THREE.Material).clippingPlanes = planes;
+      }
+    });
   }
 
   load(config: HouseConfig) {
@@ -224,6 +243,46 @@ export class Viewer {
     for (const wall of config.walls) {
       this.buildWall(wall, openingsByWall.get(wall.id) ?? [], w, d, mat);
     }
+    // Minute details: stair steps, fixtures, railings, columns.
+    const detailMats: Record<string, THREE.Material> = {
+      'stair-step': new THREE.MeshStandardMaterial({ color: '#6f675a', roughness: 0.9 }),
+      fixture: new THREE.MeshStandardMaterial({ color: '#cbbfa8', roughness: 0.8 }),
+      railing: new THREE.MeshStandardMaterial({ color: '#4a4a4a', roughness: 0.5, metalness: 0.6 }),
+      column: mat('wall-exterior'),
+    };
+    for (const detail of config.details ?? []) {
+      const dx = detail.end[0] - detail.start[0];
+      const dz = detail.end[1] - detail.start[1];
+      const len = Math.hypot(dx, dz);
+      if (len < 0.05) continue;
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(len, detail.height, detail.depth),
+        detailMats[detail.kind],
+      );
+      mesh.position.set(
+        (detail.start[0] + detail.end[0]) / 2 - w / 2,
+        detail.baseElevation + detail.height / 2,
+        (detail.start[1] + detail.end[1]) / 2 - d / 2,
+      );
+      mesh.rotation.y = -Math.atan2(dz, dx);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.userData.levelId = detail.levelId;
+      this.group.add(mesh);
+      if (detail.kind === 'stair-step') {
+        // Step nosing edge so each tread reads clearly.
+        const nosing = new THREE.Mesh(
+          new THREE.BoxGeometry(len, 0.09, 0.14),
+          new THREE.MeshStandardMaterial({ color: '#5d564a', roughness: 0.85 }),
+        );
+        nosing.position.copy(mesh.position);
+        nosing.position.y = detail.baseElevation + detail.height - 0.045;
+        nosing.rotation.y = mesh.rotation.y;
+        nosing.translateZ(detail.depth / 2 - 0.07);
+        nosing.userData.levelId = detail.levelId;
+        this.group.add(nosing);
+      }
+    }
     // Clear joints: vertical corner trims so wall junctions read cleanly.
     const totalH = Math.max(...config.levels.map((l) => l.ceilingElevation), 10);
     const trimMat = new THREE.MeshStandardMaterial({ color: '#6b6252', roughness: 0.8 });
@@ -280,7 +339,26 @@ export class Viewer {
       if (o.sillHeight > 0) piece(o.offset, o.offset + o.width, 0, o.sillHeight); // sill under window
       piece(o.offset, o.offset + o.width, o.sillHeight + o.height, wall.height); // lintel
       cursor = Math.max(cursor, o.offset + o.width);
-      if (o.type === 'door') continue; // doors stay open for the walkthrough
+      if (o.type === 'door') {
+        // Door leaf, shown open at an angle, hinged at the opening start.
+        const leaf = new THREE.Mesh(
+          new THREE.BoxGeometry(o.width, o.height, 0.12),
+          new THREE.MeshStandardMaterial({ color: '#8a5a33', roughness: 0.65 }),
+        );
+        const hingeX = wall.start[0] + ux * o.offset - plotW / 2;
+        const hingeZ = wall.start[1] + uz * o.offset - plotD / 2;
+        const openAngle = angle + 1.15;
+        leaf.position.set(
+          hingeX + Math.cos(-openAngle) * (o.width / 2),
+          baseY + o.height / 2,
+          hingeZ - Math.sin(-openAngle) * (o.width / 2),
+        );
+        leaf.rotation.y = openAngle;
+        leaf.castShadow = true;
+        leaf.userData.levelId = wall.levelId;
+        this.group.add(leaf);
+        continue;
+      }
       const mid = o.offset + o.width / 2;
       const panel = new THREE.Mesh(
         new THREE.BoxGeometry(o.width, o.height, 0.08),
@@ -308,6 +386,23 @@ export class Viewer {
       sill.rotation.y = angle;
       sill.userData.levelId = wall.levelId;
       this.group.add(sill);
+      // Window mullion bars.
+      const bars = Math.max(1, Math.floor(o.width / 1.6));
+      for (let i = 1; i <= bars; i++) {
+        const bar = new THREE.Mesh(
+          new THREE.BoxGeometry(0.09, o.height, 0.12),
+          new THREE.MeshStandardMaterial({ color: '#3d3830', roughness: 0.6 }),
+        );
+        const along = o.offset + (o.width * i) / (bars + 1);
+        bar.position.set(
+          wall.start[0] + ux * along - plotW / 2,
+          baseY + o.sillHeight + o.height / 2,
+          wall.start[1] + uz * along - plotD / 2,
+        );
+        bar.rotation.y = angle;
+        bar.userData.levelId = wall.levelId;
+        this.group.add(bar);
+      }
     }
     piece(cursor, len, 0, wall.height);
   }

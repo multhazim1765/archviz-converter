@@ -73,3 +73,9 @@ one task at a time and update this file when done.
       filtering. Verified: 78.7 x 52.5 ft exact, typical floor 364 walls /
       26 doors / 57 windows / 30 room labels; stacked building screenshot
       + floor-wise view verified.
+- [x] TASK-011 (2027-01-01, Jarvis): Aham: steps not visible; fix all
+      minute matters diagram->3D. Parser now keeps detail segments;
+      stair tread clusters detected and built as 3D steps with nosing,
+      fixtures/railings/columns extruded, door leaves shown open, window
+      mullions + sills. Dollhouse mode clips walls at half height so
+      stairs/rooms inside are visible. Verified on G+6 (8 steps/floor).

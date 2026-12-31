@@ -27,6 +27,8 @@ export interface ParsedDxf {
   /** Window opening segments (from window layers), in feet. */
   windows: Segment[];
   labels: PlanLabel[];
+  /** Minute-detail segments: stairs, columns, fixtures, railings (non-wall layers). */
+  details: Segment[];
   /** Factor applied to raw DXF units to get feet. */
   unitFactorToFeet: number;
   /** How the unit factor was determined. */
@@ -284,5 +286,6 @@ export function parseDxf(text: string): ParsedDxf {
     const [minX, maxX, minY, maxY] = [Math.min(...xs) - 2, Math.max(...xs) + 2, Math.min(...ys) - 2, Math.max(...ys) + 2];
     keptLabels = labels.filter((l) => l.at[0] >= minX && l.at[0] <= maxX && l.at[1] >= minY && l.at[1] <= maxY);
   }
-  return { walls, doors: doorSegs, windows: windowSegs, labels: keptLabels, unitFactorToFeet, unitSource, warnings };
+  const details = otherSegs.filter((s) => !/(DIMS|GRID|BORDER|PATT|HATCH|TEXT|ANNO)/i.test(s.layer));
+  return { walls, doors: doorSegs, windows: windowSegs, labels: keptLabels, details, unitFactorToFeet, unitSource, warnings };
 }

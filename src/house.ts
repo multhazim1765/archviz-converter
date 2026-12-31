@@ -76,6 +76,19 @@ export interface SlabConfig {
   bottomMaterial: string;
 }
 
+export interface DetailConfig {
+  id: string;
+  levelId: string;
+  kind: 'stair-step' | 'fixture' | 'railing' | 'column';
+  start: Point2D;
+  end: Point2D;
+  /** Top height above the level floor, feet. */
+  height: number;
+  /** Box depth across the segment, feet. */
+  depth: number;
+  baseElevation: number;
+}
+
 export interface MaterialDef {
   id: string;
   name: string;
@@ -102,6 +115,8 @@ export interface HouseConfig {
   slabs: SlabConfig[];
   stairs: unknown[];
   furniture: unknown[];
+  /** Minute details from the diagram: stair steps, fixtures, railings, columns. */
+  details: DetailConfig[];
   materials: MaterialDef[];
 }
 
@@ -348,6 +363,85 @@ export function buildHouseConfig(parsed: ParsedDxf, opts: BuildOptions): BuildRe
   });
   if (rooms.length > 0) warnings.push('Room names came from plan text labels; room zones/areas are placeholders until room detection lands.');
 
+  // Minute details: stair treads, fixtures, railings, columns.
+  const levelId = opts.levelId ?? 'gf';
+  const elevation = opts.elevationFt ?? 0;
+  const details: DetailConfig[] = [];
+  const detailSegs = (parsed.details ?? []).filter((s) => !/HIDDEN/i.test(s.layer));
+  const usedInStair = new Set<Segment>();
+  // Stair flights: clusters of parallel, equally spaced tread lines.
+  const treadCandidates = detailSegs.filter((s) => {
+    const len = Math.hypot(s.end[0] - s.start[0], s.end[1] - s.start[1]);
+    return len >= 2 && len <= 14;
+  });
+  const byAngle = new Map<number, Segment[]>();
+  for (const s of treadCandidates) {
+    const ang = Math.atan2(s.end[1] - s.start[1], s.end[0] - s.start[0]);
+    const bucket = Math.round(((ang + Math.PI) % Math.PI) / (Math.PI / 12));
+    const arr = byAngle.get(bucket) ?? [];
+    arr.push(s);
+    byAngle.set(bucket, arr);
+  }
+  for (const group of byAngle.values()) {
+    if (group.length < 4) continue;
+    const s0 = group[0];
+    const dx = s0.end[0] - s0.start[0];
+    const dz = s0.end[1] - s0.start[1];
+    const len0 = Math.hypot(dx, dz);
+    const px = -dz / len0;
+    const pz = dx / len0;
+    const sorted = [...group].sort((a, b) =>
+      (a.start[0] * px + a.start[1] * pz) - (b.start[0] * px + b.start[1] * pz));
+    let run: Segment[] = [sorted[0]];
+    const flushRun = () => {
+      if (run.length >= 4) {
+        run.forEach((s, i) => {
+          usedInStair.add(s);
+          details.push({
+            id: `${levelId}-step-${details.length + 1}`, levelId, kind: 'stair-step',
+            start: [s.start[0] * m - minX, s.start[1] * m - minZ],
+            end: [s.end[0] * m - minX, s.end[1] * m - minZ],
+            height: Math.min((i + 1) * 0.55, opts.wallHeightFt),
+            depth: 0.95, baseElevation: elevation,
+          });
+        });
+        warnings.push(`Stair flight detected: ${run.length} steps built in 3D (riser assumed 0.55 ft).`);
+      }
+      run = [];
+    };
+    for (let i = 1; i < sorted.length; i++) {
+      const prev = sorted[i - 1];
+      const cur = sorted[i];
+      const spacing = Math.abs((cur.start[0] - prev.start[0]) * px + (cur.start[1] - prev.start[1]) * pz) * m;
+      const overlap = Math.min(
+        Math.max(prev.start[0], prev.end[0]), Math.max(cur.start[0], cur.end[0]),
+      ) - Math.max(Math.min(prev.start[0], prev.end[0]), Math.min(cur.start[0], cur.end[0]));
+      if (spacing >= 0.55 && spacing <= 1.35 && overlap > 1) run.push(cur);
+      else { flushRun(); run = [cur]; }
+    }
+    flushRun();
+  }
+  // Remaining detail lines: fixtures / railings / columns by layer + size.
+  for (const s of detailSegs) {
+    if (usedInStair.has(s)) continue;
+    const len = Math.hypot(s.end[0] - s.start[0], s.end[1] - s.start[1]) * m;
+    const layer = s.layer.toUpperCase();
+    let kind: DetailConfig['kind'] | null = null;
+    let height = 2.6;
+    if (/COLUMN|COL/.test(layer)) { kind = 'column'; height = opts.wallHeightFt; }
+    else if (/RAIL|BALUST/.test(layer)) { kind = 'railing'; height = 3.5; }
+    else if (/STAIR|STEP/.test(layer)) { kind = 'fixture'; height = 0.55; }
+    else if (/FURN|FIXT|SANIT|KITCH|COUNTER|WARDROBE/.test(layer) && len <= 12) kind = 'fixture';
+    else if (len >= 1 && len <= 5) kind = 'fixture'; // small minute lines: counters, sanitary, shelves
+    if (!kind) continue; // long lines are parking/driveway/annotation, not objects
+    details.push({
+      id: `${levelId}-detail-${details.length + 1}`, levelId, kind,
+      start: [s.start[0] * m - minX, s.start[1] * m - minZ],
+      end: [s.end[0] * m - minX, s.end[1] * m - minZ],
+      height, depth: kind === 'column' ? 1 : 0.35, baseElevation: elevation,
+    });
+  }
+
   const config: HouseConfig = {
     project: {
       id: 'generated-plan',
@@ -383,6 +477,7 @@ export function buildHouseConfig(parsed: ParsedDxf, opts: BuildOptions): BuildRe
     ],
     stairs: [],
     furniture: [],
+    details,
     materials: DEFAULT_MATERIALS,
   };
 
@@ -450,6 +545,7 @@ export function buildBuildingConfig(
     rooms: built.flatMap((b) => b.config.rooms),
     walls,
     openings: built.flatMap((b) => b.config.openings),
+    details: built.flatMap((b) => b.config.details),
     slabs,
   };
   return { config, warnings, bounds: { minX: 0, minZ: 0, maxX: width, maxZ: depth } };
