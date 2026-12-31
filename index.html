@@ -14,9 +14,10 @@
       <aside id="panel">
         <section>
           <h2>1 · 2D plan</h2>
-          <label class="upload" for="file">Upload DXF file</label>
-          <input id="file" type="file" accept=".dxf" hidden />
+          <label class="upload" for="file">Upload DXF file(s) — one per floor</label>
+          <input id="file" type="file" accept=".dxf" multiple hidden />
           <button id="sample" class="secondary">Load sample plan (30′ × 20′)</button>
+          <button id="sampleBuilding" class="secondary">Load sample building (3 floors + terrace)</button>
           <p class="hint">ASCII DXF with walls on a <code>WALL</code> layer, openings on
           <code>DOOR</code> / <code>WINDOW</code> layers. DWG/PDF/image come in later phases.</p>
           <p id="fileName" class="file-name"></p>
@@ -28,6 +29,7 @@
           <label>Scale correction ×
             <input id="scale" type="number" step="0.01" min="0.001" value="1" />
           </label>
+          <label><input id="terrace" type="checkbox" /> Open terrace with parapet on top</label>
           <label>Wall height (ft)
             <input id="wallHeight" type="number" step="0.5" min="6" max="20" value="10" />
           </label>

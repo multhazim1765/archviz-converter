@@ -1,12 +1,13 @@
 import './style.css';
 import { parseDxf, type ParsedDxf } from './dxf';
-import { buildHouseConfig, type HouseConfig } from './house';
+import { buildBuildingConfig, type FloorInput, type HouseConfig } from './house';
 import { sampleDxf } from './sample';
 import { Viewer, type ViewMode } from './viewer';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 let parsed: ParsedDxf | null = null;
+let floors: FloorInput[] = [];
 let projectName = 'Generated Plan';
 let lastConfig: HouseConfig | null = null;
 const viewer = new Viewer($<HTMLCanvasElement>('view3d'));
@@ -61,31 +62,54 @@ function showParsed(name: string) {
   $('warnings').innerHTML = parsed.warnings.map((w) => `<li>${w}</li>`).join('');
 }
 
+function loadFloors(inputs: FloorInput[], name: string) {
+  floors = inputs;
+  parsed = inputs[0]?.parsed ?? null;
+  showParsed(name);
+  if (inputs.length > 1) {
+    $('stats').innerHTML += `<br>Floors: ${inputs.map((f) => f.name).join(' → ')}`;
+  }
+}
+
 function loadText(text: string, name: string) {
   try {
-    parsed = parseDxf(text);
-    showParsed(name);
+    loadFloors([{ parsed: parseDxf(text), name }], name);
   } catch (err) {
     $('fileName').textContent = err instanceof Error ? err.message : String(err);
   }
 }
 
 $<HTMLInputElement>('file').addEventListener('change', async (e) => {
-  const file = (e.target as HTMLInputElement).files?.[0];
-  if (!file) return;
-  loadText(await file.text(), file.name.replace(/\.dxf$/i, ''));
+  const files = [...((e.target as HTMLInputElement).files ?? [])];
+  if (files.length === 0) return;
+  try {
+    const inputs: FloorInput[] = [];
+    for (const file of files) {
+      inputs.push({ parsed: parseDxf(await file.text()), name: file.name.replace(/\.dxf$/i, '') });
+    }
+    loadFloors(inputs, files.length > 1 ? `${files.length} floors` : inputs[0].name);
+  } catch (err) {
+    $('fileName').textContent = err instanceof Error ? err.message : String(err);
+  }
 });
 
 $('sample').addEventListener('click', () => loadText(sampleDxf(), 'Sample House 30x20'));
 
+$('sampleBuilding').addEventListener('click', () => {
+  const inputs = ['Ground Floor', 'Floor 1', 'Floor 2'].map((name) => ({ parsed: parseDxf(sampleDxf()), name }));
+  $<HTMLInputElement>('terrace').checked = true;
+  loadFloors(inputs, 'Sample Building — 3 floors + terrace');
+});
+
 $('generate').addEventListener('click', () => {
   if (!parsed) return;
   try {
-    const { config, warnings } = buildHouseConfig(parsed, {
+    const { config, warnings } = buildBuildingConfig(floors, {
       projectName,
       scaleMultiplier: parseFloat($<HTMLInputElement>('scale').value) || 1,
       wallHeightFt: parseFloat($<HTMLInputElement>('wallHeight').value) || 10,
       wallThicknessFt: 0.75,
+      terrace: $<HTMLInputElement>('terrace').checked,
     });
     lastConfig = config;
     viewer.load(config);

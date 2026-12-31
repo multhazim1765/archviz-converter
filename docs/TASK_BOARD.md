@@ -51,3 +51,12 @@ one task at a time and update this file when done.
       lines attach by hinge, duplicate symbol lines deduped, dimension/grid
       text filtered from room labels. Result: cadkit 30 walls/19 openings/
       7 rooms, dollhouse screenshot visually verified; 10 unit + 2 e2e pass.
+- [x] TASK-008 (2026-12-31, Jarvis): Aham asked for a proper 2D->3D model
+      trained/sourced from real 2D + their 3D, applicable to big buildings
+      (floors, terrace). Researched paired datasets (FloorPlanCAD,
+      CubiCasa5K, Structured3D, Kaggle 503, Innerscene CC0) — see
+      docs/MODEL_PLAN.md; big annotated sets are non-commercial, so plan =
+      ML perception + deterministic geometry + synthetic paired generator.
+      Implemented multi-floor stacking (one DXF per floor) + terrace
+      parapet + sample building; 11 unit + e2e pass, screenshot verified.
+      Next: stair cores, room detection, synthetic generator.

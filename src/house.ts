@@ -111,6 +111,9 @@ export interface BuildOptions {
   scaleMultiplier: number;
   wallHeightFt: number;
   wallThicknessFt: number;
+  levelId?: string;
+  levelName?: string;
+  elevationFt?: number;
 }
 
 export interface BuildResult {
@@ -217,8 +220,9 @@ export function buildHouseConfig(parsed: ParsedDxf, opts: BuildOptions): BuildRe
       (Math.abs(s.start[1]) < 0.1 && Math.abs(s.end[1]) < 0.1) ||
       (Math.abs(s.start[1] - depth) < 0.1 && Math.abs(s.end[1] - depth) < 0.1);
     return {
-      id: `wall-${i + 1}`,
-      levelId: 'gf',
+      id: `${opts.levelId ?? 'gf'}-wall-${i + 1}`,
+      levelId: opts.levelId ?? 'gf',
+      baseElevation: opts.elevationFt ?? 0,
       start: s.start,
       end: s.end,
       thickness: opts.wallThicknessFt,
@@ -329,9 +333,9 @@ export function buildHouseConfig(parsed: ParsedDxf, opts: BuildOptions): BuildRe
     const x = label.at[0] * m - minX;
     const z = label.at[1] * m - minZ;
     return {
-      id: `room-${i + 1}`,
+      id: `${opts.levelId ?? 'gf'}-room-${i + 1}`,
       name: label.text,
-      levelId: 'gf',
+      levelId: opts.levelId ?? 'gf',
       category: 'living',
       zone: [Math.max(0, x - 2), Math.max(0, z - 2), 4, 4],
       floorMaterial: 'floor',
@@ -357,8 +361,9 @@ export function buildHouseConfig(parsed: ParsedDxf, opts: BuildOptions): BuildRe
       frontSetback: 0, rearSetback: 0, leftSetback: 0, rightSetback: 0, facing: 'east',
     },
     levels: [{
-      id: 'gf', name: 'Ground Floor', shortName: 'GF', elevation: 0,
-      ceilingElevation: opts.wallHeightFt, clearHeight: opts.wallHeightFt,
+      id: opts.levelId ?? 'gf', name: opts.levelName ?? 'Ground Floor',
+      shortName: (opts.levelId ?? 'gf').toUpperCase(), elevation: opts.elevationFt ?? 0,
+      ceilingElevation: (opts.elevationFt ?? 0) + opts.wallHeightFt, clearHeight: opts.wallHeightFt,
       slabThickness: 0.5, dollhouseCutOffset: 4,
     }],
     rooms,
@@ -366,12 +371,12 @@ export function buildHouseConfig(parsed: ParsedDxf, opts: BuildOptions): BuildRe
     openings,
     slabs: [
       {
-        id: 'slab-floor', levelId: 'gf', elevation: 0, thickness: 0.5,
+        id: `${opts.levelId ?? 'gf'}-slab-floor`, levelId: opts.levelId ?? 'gf', elevation: opts.elevationFt ?? 0, thickness: 0.5,
         outerPolygon: [[0, 0], [width, 0], [width, depth], [0, depth]],
         cutouts: [], topMaterial: 'floor', bottomMaterial: 'slab',
       },
       {
-        id: 'slab-roof', levelId: 'gf', elevation: opts.wallHeightFt + 0.5, thickness: 0.5,
+        id: `${opts.levelId ?? 'gf'}-slab-roof`, levelId: opts.levelId ?? 'gf', elevation: (opts.elevationFt ?? 0) + opts.wallHeightFt + 0.5, thickness: 0.5,
         outerPolygon: [[0, 0], [width, 0], [width, depth], [0, depth]],
         cutouts: [], topMaterial: 'slab', bottomMaterial: 'wall-interior',
       },
@@ -381,5 +386,71 @@ export function buildHouseConfig(parsed: ParsedDxf, opts: BuildOptions): BuildRe
     materials: DEFAULT_MATERIALS,
   };
 
+  return { config, warnings, bounds: { minX: 0, minZ: 0, maxX: width, maxZ: depth } };
+}
+
+export interface FloorInput { parsed: ParsedDxf; name: string }
+
+/**
+ * Stack one DXF per floor into a multi-level building (big buildings:
+ * ground + upper floors + optional open terrace with parapet on top).
+ * Floors are aligned at their min corner; floor-to-floor height is the
+ * wall height + slab. Stair cores are not inferred yet.
+ */
+export function buildBuildingConfig(
+  floors: FloorInput[],
+  opts: BuildOptions & { terrace?: boolean },
+): BuildResult {
+  if (floors.length === 0) throw new Error('Upload at least one floor plan DXF.');
+  const floorHeight = opts.wallHeightFt + 0.5;
+  const built = floors.map((floor, i) =>
+    buildHouseConfig(floor.parsed, {
+      ...opts,
+      levelId: i === 0 ? 'gf' : `f${i}`,
+      levelName: i === 0 ? 'Ground Floor' : `Floor ${i}`,
+      elevationFt: i * floorHeight,
+    }),
+  );
+  const warnings = built.flatMap((b, i) => b.warnings.map((w) => `${floors[i].name}: ${w}`));
+  const width = Math.max(...built.map((b) => b.config.site.buildingWidth));
+  const depth = Math.max(...built.map((b) => b.config.site.buildingDepth));
+  const top = built[built.length - 1].config;
+  const roofElevation = (floors.length - 1) * floorHeight + opts.wallHeightFt + 0.5;
+
+  const slabs = built.flatMap((b, i) =>
+    b.config.slabs.filter((s) => i === built.length - 1 || !s.id.endsWith('slab-roof')),
+  );
+  const walls = built.flatMap((b) => b.config.walls);
+  const levels = built.flatMap((b) => b.config.levels);
+  if (opts.terrace) {
+    levels.push({
+      id: 'terrace', name: 'Terrace', shortName: 'TER', elevation: roofElevation,
+      ceilingElevation: roofElevation + 3.5, clearHeight: 3.5, slabThickness: 0.5, dollhouseCutOffset: 2,
+    });
+    const tw = top.site.buildingWidth;
+    const td = top.site.buildingDepth;
+    const parapet: Array<[Point2D, Point2D]> = [
+      [[0, 0], [tw, 0]], [[tw, 0], [tw, td]], [[tw, td], [0, td]], [[0, td], [0, 0]],
+    ];
+    parapet.forEach(([start, end], i) => walls.push({
+      id: `terrace-parapet-${i + 1}`, levelId: 'terrace', start, end,
+      thickness: 0.75, height: 3.5, baseElevation: roofElevation,
+      interiorMaterial: 'wall-interior', exteriorMaterial: 'wall-exterior',
+      isExterior: true, isParapet: true,
+    }));
+    warnings.push('Terrace added: open slab with 3.5 ft parapet. Stair/lift core to terrace is not inferred yet.');
+  }
+  if (floors.length > 1) warnings.push('Floors aligned at their min corner. Stair/lift cores between floors are not inferred yet.');
+
+  const config: HouseConfig = {
+    ...top,
+    project: { ...top.project, name: opts.projectName },
+    site: { ...top.site, plotWidth: width, plotDepth: depth, buildingWidth: width, buildingDepth: depth },
+    levels,
+    rooms: built.flatMap((b) => b.config.rooms),
+    walls,
+    openings: built.flatMap((b) => b.config.openings),
+    slabs,
+  };
   return { config, warnings, bounds: { minX: 0, minZ: 0, maxX: width, maxZ: depth } };
 }

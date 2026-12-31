@@ -109,8 +109,9 @@ export class Viewer {
     this.roof = null;
     const w = config.site.buildingWidth;
     const d = config.site.buildingDepth;
-    this.center.set(0, 4, 0);
-    this.radius = Math.max(w, d) * 1.7;
+    const totalHeight = Math.max(...config.levels.map((l) => l.ceilingElevation), 10);
+    this.center.set(0, totalHeight / 3, 0);
+    this.radius = Math.max(w, d, totalHeight) * 1.7;
 
     const mat = (id: string) => {
       const def = config.materials.find((m) => m.id === id);
@@ -133,7 +134,7 @@ export class Viewer {
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       this.group.add(mesh);
-      if (slab.id === 'slab-roof') this.roof = mesh;
+      if (slab.id.endsWith('slab-roof')) this.roof = mesh;
     }
 
     const openingsByWall = new Map<string, OpeningConfig[]>();
@@ -164,6 +165,7 @@ export class Viewer {
     const uz = dz / len;
     const angle = -Math.atan2(dz, dx);
     const material = mat(wall.isExterior ? wall.exteriorMaterial : wall.interiorMaterial);
+    const baseY = wall.baseElevation ?? 0;
 
     const piece = (from: number, to: number, yBottom: number, yTop: number) => {
       const segLen = to - from;
@@ -173,7 +175,7 @@ export class Viewer {
       const mesh = new THREE.Mesh(new THREE.BoxGeometry(segLen, height, wall.thickness), material);
       mesh.position.set(
         wall.start[0] + ux * mid - plotW / 2,
-        yBottom + height / 2,
+        baseY + yBottom + height / 2,
         wall.start[1] + uz * mid - plotD / 2,
       );
       mesh.rotation.y = angle;
@@ -202,7 +204,7 @@ export class Viewer {
       );
       panel.position.set(
         wall.start[0] + ux * mid - plotW / 2,
-        o.sillHeight + o.height / 2,
+        baseY + o.sillHeight + o.height / 2,
         wall.start[1] + uz * mid - plotD / 2,
       );
       panel.rotation.y = angle;

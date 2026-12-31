@@ -100,3 +100,22 @@ describe('double-line wall plans (real CAD style)', () => {
     expect(wallLen).toBeCloseTo(6000 / 304.8, 5);
   });
 });
+
+describe('multi-floor buildings', () => {
+  it('stacks floors with terrace parapet', async () => {
+    const { buildBuildingConfig } = await import('../src/house');
+    const parsed = parseDxf(sampleDxf());
+    const { config } = buildBuildingConfig(
+      [
+        { parsed, name: 'GF' },
+        { parsed, name: 'F1' },
+        { parsed, name: 'F2' },
+      ],
+      { projectName: 'Tower', scaleMultiplier: 1, wallHeightFt: 10, wallThicknessFt: 0.75, terrace: true },
+    );
+    expect(config.levels.map((l) => l.id)).toEqual(['gf', 'f1', 'f2', 'terrace']);
+    expect(config.walls.filter((w) => w.isParapet)).toHaveLength(4);
+    expect(Math.max(...config.walls.map((w) => (w.baseElevation ?? 0) + w.height))).toBeCloseTo(31.5 + 3.5, 5);
+    expect(config.openings).toHaveLength(33);
+  });
+});
