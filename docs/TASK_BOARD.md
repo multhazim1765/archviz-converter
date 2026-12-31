@@ -60,3 +60,9 @@ one task at a time and update this file when done.
       Implemented multi-floor stacking (one DXF per floor) + terrace
       parapet + sample building; 11 unit + e2e pass, screenshot verified.
       Next: stair cores, room detection, synthetic generator.
+- [x] TASK-009 (2027-01-01, Jarvis): Aham asked for clear joints, suitable
+      materials, and floor-wise separate view. Added procedural materials
+      (tile floor, plaster walls, concrete slab), slab fascia joint bands,
+      corner trims, window sills, and a floor selector (All floors / GF /
+      Floor 1 / Floor 2 / Terrace) — selecting a floor shows only that
+      floor in dollhouse view. Screenshots verified; tests pass.

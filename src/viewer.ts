@@ -11,6 +11,7 @@ export class Viewer {
   private roof: THREE.Object3D | null = null;
   private config: HouseConfig | null = null;
   private mode: ViewMode = 'orbit';
+  private floorFilter: string | null = null; // null = all floors
   private raf = 0;
   private keys = new Set<string>();
   private dragging = false;
@@ -92,7 +93,8 @@ export class Viewer {
 
   setMode(mode: ViewMode) {
     this.mode = mode;
-    if (this.roof) this.roof.visible = mode !== 'dollhouse';
+    this.applyVisibility();
+    if (this.roof && this.mode === 'dollhouse') this.roof.visible = false;
     if (mode === 'walk' && this.config) {
       const spawn = this.config.rooms[0]?.spawnPoint;
       const w = this.config.site.buildingWidth;
@@ -101,6 +103,32 @@ export class Viewer {
       this.yaw = Math.PI;
       this.pitch = 0;
     }
+  }
+
+  /** Show one floor separately (null = whole building). */
+  setFloor(levelId: string | null) {
+    this.floorFilter = levelId;
+    this.applyVisibility();
+    if (levelId && this.config) {
+      const level = this.config.levels.find((l) => l.id === levelId);
+      if (level) {
+        this.center.y = level.elevation + level.clearHeight / 3;
+        this.radius = Math.max(this.config.site.buildingWidth, this.config.site.buildingDepth) * 1.35;
+      }
+    } else if (this.config) {
+      const totalHeight = Math.max(...this.config.levels.map((l) => l.ceilingElevation), 10);
+      this.center.y = totalHeight / 3;
+      this.radius = Math.max(this.config.site.buildingWidth, this.config.site.buildingDepth, totalHeight) * 1.7;
+    }
+  }
+
+  private applyVisibility() {
+    for (const child of this.group.children) {
+      const levelId = child.userData.levelId as string | undefined;
+      if (!levelId) continue; // ground, trims stay
+      child.visible = this.floorFilter === null ? true : levelId === this.floorFilter;
+    }
+    if (this.roof && this.mode === 'dollhouse') this.roof.visible = false;
   }
 
   load(config: HouseConfig) {
@@ -113,9 +141,49 @@ export class Viewer {
     this.center.set(0, totalHeight / 3, 0);
     this.radius = Math.max(w, d, totalHeight) * 1.7;
 
+    const textureCache = new Map<string, THREE.Texture>();
+    const makeTexture = (kind: string, base: string): THREE.Texture | undefined => {
+      if (textureCache.has(kind)) return textureCache.get(kind);
+      const c = document.createElement('canvas');
+      c.width = c.height = 256;
+      const ctx = c.getContext('2d')!;
+      ctx.fillStyle = base;
+      ctx.fillRect(0, 0, 256, 256);
+      if (kind === 'tile') {
+        ctx.strokeStyle = 'rgba(90,75,55,0.55)';
+        ctx.lineWidth = 3;
+        for (let i = 0; i <= 4; i++) {
+          ctx.beginPath(); ctx.moveTo(i * 64, 0); ctx.lineTo(i * 64, 256); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(0, i * 64); ctx.lineTo(256, i * 64); ctx.stroke();
+        }
+        ctx.fillStyle = 'rgba(255,255,255,0.08)';
+        ctx.fillRect(0, 0, 128, 128); ctx.fillRect(128, 128, 128, 128);
+      } else if (kind === 'stone') {
+        ctx.fillStyle = 'rgba(0,0,0,0.07)';
+        for (let i = 0; i < 500; i++) ctx.fillRect(Math.random() * 256, Math.random() * 256, 3, 3);
+        ctx.strokeStyle = 'rgba(60,58,52,0.35)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(1, 1, 254, 254);
+      } else if (kind === 'plaster') {
+        ctx.fillStyle = 'rgba(0,0,0,0.03)';
+        for (let i = 0; i < 300; i++) ctx.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
+      } else {
+        return undefined;
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(6, 6);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      textureCache.set(kind, tex);
+      return tex;
+    };
     const mat = (id: string) => {
       const def = config.materials.find((m) => m.id === id);
-      return new THREE.MeshStandardMaterial({ color: def?.color ?? '#cccccc', roughness: def?.roughness ?? 0.9 });
+      const color = def?.color ?? '#cccccc';
+      return new THREE.MeshStandardMaterial({
+        color, roughness: def?.roughness ?? 0.9,
+        map: makeTexture(def?.textureType ?? 'none', color),
+      });
     };
 
     // ground + floor
@@ -133,8 +201,17 @@ export class Viewer {
       mesh.position.set(0, slab.elevation - slab.thickness / 2, 0);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
+      mesh.userData.levelId = slab.id.endsWith('slab-roof') ? 'roof' : slab.levelId;
       this.group.add(mesh);
       if (slab.id.endsWith('slab-roof')) this.roof = mesh;
+      // Clear joint: dark fascia band around each slab edge.
+      const fascia = new THREE.Mesh(
+        new THREE.BoxGeometry(w + 0.24, 0.22, d + 0.24),
+        new THREE.MeshStandardMaterial({ color: '#4c463c', roughness: 0.85 }),
+      );
+      fascia.position.set(0, slab.elevation - slab.thickness + 0.11, 0);
+      fascia.userData.levelId = mesh.userData.levelId;
+      this.group.add(fascia);
     }
 
     const openingsByWall = new Map<string, OpeningConfig[]>();
@@ -147,7 +224,18 @@ export class Viewer {
     for (const wall of config.walls) {
       this.buildWall(wall, openingsByWall.get(wall.id) ?? [], w, d, mat);
     }
+    // Clear joints: vertical corner trims so wall junctions read cleanly.
+    const totalH = Math.max(...config.levels.map((l) => l.ceilingElevation), 10);
+    const trimMat = new THREE.MeshStandardMaterial({ color: '#6b6252', roughness: 0.8 });
+    for (const [cx, cz] of [[-w / 2, -d / 2], [w / 2, -d / 2], [w / 2, d / 2], [-w / 2, d / 2]] as const) {
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(0.32, totalH, 0.32), trimMat);
+      trim.position.set(cx, totalH / 2, cz);
+      trim.castShadow = true;
+      trim.userData.levelId = 'trim';
+      this.group.add(trim);
+    }
     this.setMode(this.mode);
+    this.applyVisibility();
   }
 
   private buildWall(
@@ -181,6 +269,7 @@ export class Viewer {
       mesh.rotation.y = angle;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
+      mesh.userData.levelId = wall.levelId;
       this.group.add(mesh);
     };
 
@@ -208,7 +297,17 @@ export class Viewer {
         wall.start[1] + uz * mid - plotD / 2,
       );
       panel.rotation.y = angle;
+      panel.userData.levelId = wall.levelId;
       this.group.add(panel);
+      // Window sill joint under the glass.
+      const sill = new THREE.Mesh(
+        new THREE.BoxGeometry(o.width + 0.24, 0.16, wall.thickness + 0.24),
+        new THREE.MeshStandardMaterial({ color: '#5a5346', roughness: 0.8 }),
+      );
+      sill.position.set(panel.position.x, baseY + o.sillHeight - 0.08, panel.position.z);
+      sill.rotation.y = angle;
+      sill.userData.levelId = wall.levelId;
+      this.group.add(sill);
     }
     piece(cursor, len, 0, wall.height);
   }

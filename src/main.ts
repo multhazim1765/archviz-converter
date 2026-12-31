@@ -113,6 +113,28 @@ $('generate').addEventListener('click', () => {
     });
     lastConfig = config;
     viewer.load(config);
+    viewer.setFloor(null);
+    const floorBar = $('floorBar');
+    floorBar.innerHTML = '';
+    const addFloorBtn = (label: string, levelId: string | null) => {
+      const btn = document.createElement('button');
+      btn.textContent = label;
+      if (levelId === null) btn.classList.add('active');
+      btn.addEventListener('click', () => {
+        floorBar.querySelectorAll('button').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        viewer.setFloor(levelId);
+        if (levelId !== null && levelId !== 'terrace') {
+          document.querySelectorAll<HTMLButtonElement>('#toolbar .mode').forEach((b) =>
+            b.classList.toggle('active', b.dataset.mode === 'dollhouse'));
+          viewer.setMode('dollhouse');
+        }
+      });
+      floorBar.appendChild(btn);
+    };
+    addFloorBtn('All floors', null);
+    for (const level of config.levels) addFloorBtn(level.name, level.id);
+    floorBar.hidden = config.levels.length < 2;
     $('empty').hidden = true;
     $('toolbar').hidden = false;
     $('exportSection').hidden = false;

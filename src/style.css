@@ -32,3 +32,7 @@ label input { width: 90px; padding: 6px; border-radius: 6px; border: 1px solid #
 }
 
 [hidden] { display: none !important; }
+
+#floorBar { position: absolute; top: 58px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; z-index: 5; }
+#floorBar button { background: rgba(13,20,36,.85); color: #cfe0f5; border: 1px solid #2c3d5c; border-radius: 999px; padding: 6px 14px; cursor: pointer; font-size: 13px; }
+#floorBar button.active { background: #f5b921; color: #14100a; border-color: #f5b921; font-weight: 600; }
