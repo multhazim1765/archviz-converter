@@ -71,11 +71,32 @@ describe('real-world DXF variations', () => {
   });
 
   it('skips an opening that is not on any wall instead of inventing one', () => {
-    const dxf = sampleDxf().replace('10\n13\n20\n0', '10\n13\n20\n100');
+    const dxf = sampleDxf().replace('10\n13\n20\n0', '10\n13\n20\n100').replace('11\n16\n21\n0', '11\n16\n21\n100');
     const { config, warnings } = buildHouseConfig(parseDxf(dxf), {
       projectName: 'X', scaleMultiplier: 1, wallHeightFt: 10, wallThicknessFt: 0.75,
     });
     expect(config.openings.length).toBeLessThan(11);
     expect(warnings.some((w) => w.includes('not on any wall'))).toBe(true);
+  });
+});
+
+describe('double-line wall plans (real CAD style)', () => {
+  it('collapses thin wall rectangles to centrelines and reads A-OPEN as windows', () => {
+    const dxf = [
+      '0','SECTION','2','HEADER','9','$INSUNITS','70','4','0','ENDSEC',
+      '0','SECTION','2','ENTITIES',
+      // 6000x200mm wall rectangle on A-WALL
+      '0','LWPOLYLINE','8','A-WALL','90','4','70','1',
+      '10','0','20','0','10','6000','20','0','10','6000','20','200','10','0','20','200',
+      // 1600x200mm opening rectangle on A-OPEN
+      '0','LWPOLYLINE','8','A-OPEN','90','4','70','1',
+      '10','2000','20','0','10','3600','20','0','10','3600','20','200','10','2000','20','200',
+      '0','ENDSEC','0','EOF','',
+    ].join('\n');
+    const parsed = parseDxf(dxf);
+    expect(parsed.walls).toHaveLength(1);
+    expect(parsed.windows).toHaveLength(1);
+    const wallLen = Math.hypot(parsed.walls[0].end[0] - parsed.walls[0].start[0], parsed.walls[0].end[1] - parsed.walls[0].start[1]);
+    expect(wallLen).toBeCloseTo(6000 / 304.8, 5);
   });
 });

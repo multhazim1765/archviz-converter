@@ -232,22 +232,71 @@ export function buildHouseConfig(parsed: ParsedDxf, opts: BuildOptions): BuildRe
   const openings: OpeningConfig[] = [];
   const attach = (segRaw: Segment, type: 'door' | 'window', index: number) => {
     const seg = shift(scaleSeg(segRaw));
-    const mid: Point2D = [(seg.start[0] + seg.end[0]) / 2, (seg.start[1] + seg.end[1]) / 2];
-    let best = -1;
-    let bestDist = Infinity;
-    let bestT = 0;
-    wallSegs.forEach((w, i) => {
-      const { dist, t } = distToSegment(mid[0], mid[1], w);
-      if (dist < bestDist) { bestDist = dist; best = i; bestT = t; }
-    });
     const openingWidth = Math.hypot(seg.end[0] - seg.start[0], seg.end[1] - seg.start[1]);
-    if (best < 0 || bestDist > 1.5) {
-      warnings.push(`${type} opening ${index + 1} is not on any wall (nearest wall ${bestDist.toFixed(2)} ft away) — skipped.`);
+    if (openingWidth < 0.3) return; // symbol tick, not an opening
+    const mid: Point2D = [(seg.start[0] + seg.end[0]) / 2, (seg.start[1] + seg.end[1]) / 2];
+    // Openings often sit in a gap between wall segments, so match against
+    // the wall's line (perpendicular distance), not just the segment.
+    // Door leaf lines are perpendicular: match by their hinge endpoint.
+    const probes: Point2D[] = type === 'door' ? [mid, seg.start, seg.end] : [mid];
+    let best = -1;
+    let bestPerp = Infinity;
+    let bestProj = 0;
+    wallSegs.forEach((w, i) => {
+      const dx = w.end[0] - w.start[0];
+      const dz = w.end[1] - w.start[1];
+      const len = Math.hypot(dx, dz);
+      if (len === 0) return;
+      for (const probe of probes) {
+        const proj = ((probe[0] - w.start[0]) * dx + (probe[1] - w.start[1]) * dz) / len;
+        const perp = Math.abs(((probe[0] - w.start[0]) * dz - (probe[1] - w.start[1]) * dx) / len);
+        if (perp < bestPerp && proj > -openingWidth - 1 && proj < len + openingWidth + 1) {
+          bestPerp = perp; best = i; bestProj = proj;
+        }
+      }
+    });
+    if (best < 0 || bestPerp > 1.5) {
+      warnings.push(`${type} opening ${index + 1} is not on any wall (nearest wall line ${bestPerp.toFixed(2)} ft away) — skipped.`);
       return;
     }
     const wall = walls[best];
-    const wallLen = Math.hypot(wall.end[0] - wall.start[0], wall.end[1] - wall.start[1]);
-    const offset = Math.max(0, Math.min(wallLen - openingWidth, bestT * wallLen - openingWidth / 2));
+    const w = wallSegs[best];
+    const wallDx = w.end[0] - w.start[0];
+    const wallDz = w.end[1] - w.start[1];
+    const wallLen = Math.hypot(wallDx, wallDz);
+    const segDx = seg.end[0] - seg.start[0];
+    const segDz = seg.end[1] - seg.start[1];
+    const cross = Math.abs((segDx * wallDz - segDz * wallDx) / (openingWidth * wallLen || 1));
+    let offset: number;
+    if (type === 'door' && cross > 0.3) {
+      // Hinge point is the endpoint closest to the wall line; the opening
+      // runs along the wall from the hinge, away from the wall segment.
+      const hinge = [seg.start, seg.end].sort(
+        (a, b) => distToSegment(a[0], a[1], w).dist - distToSegment(b[0], b[1], w).dist,
+      )[0];
+      const hingeAt = ((hinge[0] - w.start[0]) * wallDx + (hinge[1] - w.start[1]) * wallDz) / wallLen;
+      offset = hingeAt >= wallLen - 0.1 ? hingeAt : hingeAt - openingWidth;
+    } else {
+      offset = bestProj - openingWidth / 2;
+    }
+    // Extend the wall across the opening gap so the cut lands on it; the
+    // opening itself keeps the gap open in the 3D view.
+    const ux = wallDx / wallLen;
+    const uz = wallDz / wallLen;
+    if (offset < 0) {
+      const shiftBy = -offset;
+      w.start = [w.start[0] - ux * shiftBy, w.start[1] - uz * shiftBy];
+      wall.start = w.start;
+      offset = 0;
+      // Earlier openings on this wall shift with its start.
+      for (const o of openings) if (o.wallId === wall.id) o.offset += shiftBy;
+    }
+    const newLen = Math.hypot(w.end[0] - w.start[0], w.end[1] - w.start[1]);
+    if (offset + openingWidth > newLen) {
+      const extendBy = offset + openingWidth - newLen;
+      w.end = [w.end[0] + ux * extendBy, w.end[1] + uz * extendBy];
+      wall.end = w.end;
+    }
     openings.push({
       id: `${type}-${index + 1}`,
       wallId: wall.id,
@@ -261,6 +310,17 @@ export function buildHouseConfig(parsed: ParsedDxf, opts: BuildOptions): BuildRe
   };
   parsed.doors.forEach((s, i) => attach(s, 'door', i));
   parsed.windows.forEach((s, i) => attach(s, 'window', i));
+  // Window/door symbols draw several lines per opening — collapse overlaps
+  // on the same wall, keeping the widest.
+  openings.sort((a, b) => b.width - a.width);
+  for (let i = openings.length - 1; i >= 0; i--) {
+    const o = openings[i];
+    const dup = openings.some(
+      (p, j) => j < i && p.wallId === o.wallId && p.type === o.type &&
+        o.offset < p.offset + p.width - 0.1 && p.offset < o.offset + o.width - 0.1,
+    );
+    if (dup) openings.splice(i, 1);
+  }
   if (openings.length > 0) {
     warnings.push('Door height (7 ft) and window height/sill (4 ft / 3 ft) are assumed defaults — a 2D plan does not carry them.');
   }

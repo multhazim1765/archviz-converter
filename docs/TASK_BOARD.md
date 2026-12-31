@@ -43,3 +43,11 @@ one task at a time and update this file when done.
       hidden panels showing due to CSS display override, door panels
       blocking walkthrough, dark interiors, tsconfig pulling in e2e specs.
       Still unvalidated: a real AutoCAD DXF (TASK-001).
+- [x] TASK-007 (2026-12-31, Jarvis): Validated against free real-world DXF
+      files (cadkit apartment plan MIT/Apache-2.0; Render a House 1-bed and
+      2-bed concepts, mm). Sizes exact from $INSUNITS. Parser upgraded:
+      double-line wall rectangles collapse to centrelines, A-OPEN/GLAZ
+      layers read as windows, openings attach across wall gaps, door-leaf
+      lines attach by hinge, duplicate symbol lines deduped, dimension/grid
+      text filtered from room labels. Result: cadkit 30 walls/19 openings/
+      7 rooms, dollhouse screenshot visually verified; 10 unit + 2 e2e pass.

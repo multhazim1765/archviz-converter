@@ -45,7 +45,7 @@ const INSUNITS_TO_FEET: Record<number, number> = {
 function layerKind(layer: string): 'wall' | 'door' | 'window' | 'other' {
   const l = layer.toUpperCase();
   if (/(^|[-_ ])(DOOR|DR)([-_ ]|$)/.test(l) || l.includes('DOOR')) return 'door';
-  if (l.includes('WINDOW') || /(^|[-_ ])WIN([-_ ]|$)/.test(l)) return 'window';
+  if (l.includes('WINDOW') || l.includes('OPEN') || l.includes('GLAZ') || /(^|[-_ ])WIN([-_ ]|$)/.test(l)) return 'window';
   if (l.includes('WALL')) return 'wall';
   return 'other';
 }
@@ -147,16 +147,34 @@ export function parseDxf(text: string): ParsedDxf {
     }
   };
 
+  /**
+   * Real plans draw walls/openings as thin closed rectangles (double-line
+   * walls). Collapse those to their centreline so one wall = one segment.
+   */
+  const addPolyline = (layer: string, rawPts: Array<[number, number]>, closed: boolean) => {
+    const pts = rawPts.map(([x, y]) => [f(x), f(y)] as [number, number]);
+    if (closed && pts.length === 4) {
+      const side = (a: [number, number], b: [number, number]) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const s0 = side(pts[0], pts[1]);
+      const s1 = side(pts[1], pts[2]);
+      const short = Math.min(s0, s1);
+      const long = Math.max(s0, s1);
+      if (short > 0.01 && short <= 2.2 && long >= 1.8 * short) {
+        const mid = (a: [number, number], b: [number, number]): [number, number] => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+        const [a, b] = s0 < s1 ? [mid(pts[0], pts[1]), mid(pts[2], pts[3])] : [mid(pts[1], pts[2]), mid(pts[3], pts[0])];
+        addSegment(layer, a[0] / unitFactorToFeet, a[1] / unitFactorToFeet, b[0] / unitFactorToFeet, b[1] / unitFactorToFeet);
+        return;
+      }
+    }
+    for (let i = 0; i + 1 < rawPts.length; i++) addSegment(layer, ...rawPts[i], ...rawPts[i + 1]);
+    if (closed && rawPts.length > 2) addSegment(layer, ...rawPts[rawPts.length - 1], ...rawPts[0]);
+  };
+
   let polylineLayer: string | null = null;
   let polylinePoints: Array<[number, number]> = [];
   const flushPolyline = (closed: boolean) => {
     if (polylineLayer === null) return;
-    for (let i = 0; i + 1 < polylinePoints.length; i++) {
-      addSegment(polylineLayer, ...polylinePoints[i], ...polylinePoints[i + 1]);
-    }
-    if (closed && polylinePoints.length > 2) {
-      addSegment(polylineLayer, ...polylinePoints[polylinePoints.length - 1], ...polylinePoints[0]);
-    }
+    addPolyline(polylineLayer, polylinePoints, closed);
     polylineLayer = null;
     polylinePoints = [];
   };
@@ -174,8 +192,7 @@ export function parseDxf(text: string): ParsedDxf {
         const ys = (e.codes.get(20) ?? []).map((v) => parseFloat(v));
         const closed = (parseInt(str(e, 70, '0'), 10) & 1) === 1;
         const pts = xs.map((x, i) => [x, ys[i] ?? 0] as [number, number]);
-        for (let i = 0; i + 1 < pts.length; i++) addSegment(layer, ...pts[i], ...pts[i + 1]);
-        if (closed && pts.length > 2) addSegment(layer, ...pts[pts.length - 1], ...pts[0]);
+        addPolyline(layer, pts, closed);
         break;
       }
       case 'POLYLINE':
@@ -193,7 +210,11 @@ export function parseDxf(text: string): ParsedDxf {
       case 'MTEXT': {
         flushPolyline(false);
         const raw = str(e, 1).replace(/\\P/g, ' ').replace(/\{[^}]*\}/g, '').trim();
-        if (raw) labels.push({ text: raw, at: [f(num(e, 10)), f(num(e, 20))], layer });
+        // Keep room-name-like labels; drop dimensions, areas, grid bubbles, titles.
+        const roomLike =
+          raw.length >= 3 && raw.length <= 28 && /[A-Za-z]{3,}/.test(raw) &&
+          !/(m²|mm|overall|not for construction|sample plan)/i.test(raw);
+        if (roomLike) labels.push({ text: raw, at: [f(num(e, 10)), f(num(e, 20))], layer });
         break;
       }
       default:
