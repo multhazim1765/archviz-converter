@@ -1,0 +1,117 @@
+import './style.css';
+import { parseDxf, type ParsedDxf } from './dxf';
+import { buildHouseConfig, type HouseConfig } from './house';
+import { sampleDxf } from './sample';
+import { Viewer, type ViewMode } from './viewer';
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+let parsed: ParsedDxf | null = null;
+let projectName = 'Generated Plan';
+let lastConfig: HouseConfig | null = null;
+const viewer = new Viewer($<HTMLCanvasElement>('view3d'));
+
+function drawPlan2d(p: ParsedDxf) {
+  const canvas = $<HTMLCanvasElement>('plan2d');
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const all = [...p.walls, ...p.doors, ...p.windows];
+  if (all.length === 0) return;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const s of all) for (const [x, y] of [s.start, s.end]) {
+    minX = Math.min(minX, x); minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
+  }
+  const pad = 24;
+  const scale = Math.min((canvas.width - pad * 2) / (maxX - minX || 1), (canvas.height - pad * 2) / (maxY - minY || 1));
+  const px = (x: number) => pad + (x - minX) * scale;
+  const py = (y: number) => canvas.height - pad - (y - minY) * scale; // plan y is north-up
+  const draw = (segs: typeof all, color: string, width: number) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    for (const s of segs) {
+      ctx.moveTo(px(s.start[0]), py(s.start[1]));
+      ctx.lineTo(px(s.end[0]), py(s.end[1]));
+    }
+    ctx.stroke();
+  };
+  draw(p.walls, '#e8edf5', 3);
+  draw(p.doors, '#f5b921', 4);
+  draw(p.windows, '#5ec8e6', 4);
+  ctx.fillStyle = '#93a4bd';
+  ctx.font = '11px system-ui';
+  for (const label of p.labels) ctx.fillText(label.text, px(label.at[0]) - 18, py(label.at[1]));
+}
+
+function showParsed(name: string) {
+  if (!parsed) return;
+  projectName = name;
+  $('fileName').textContent = name;
+  $('confirmSection').hidden = false;
+  drawPlan2d(parsed);
+  const xs = parsed.walls.flatMap((s) => [s.start[0], s.end[0]]);
+  const ys = parsed.walls.flatMap((s) => [s.start[1], s.end[1]]);
+  const w = Math.max(...xs) - Math.min(...xs);
+  const d = Math.max(...ys) - Math.min(...ys);
+  $('stats').innerHTML =
+    `Plan size: <b>${w.toFixed(1)}′ × ${d.toFixed(1)}′</b><br>` +
+    `Walls: ${parsed.walls.length} · Doors: ${parsed.doors.length} · Windows: ${parsed.windows.length}<br>` +
+    `Units: ${parsed.unitSource === 'dxf-insunits' ? 'from DXF header' : 'assumed feet — confirm scale'}`;
+  $('warnings').innerHTML = parsed.warnings.map((w) => `<li>${w}</li>`).join('');
+}
+
+function loadText(text: string, name: string) {
+  try {
+    parsed = parseDxf(text);
+    showParsed(name);
+  } catch (err) {
+    $('fileName').textContent = err instanceof Error ? err.message : String(err);
+  }
+}
+
+$<HTMLInputElement>('file').addEventListener('change', async (e) => {
+  const file = (e.target as HTMLInputElement).files?.[0];
+  if (!file) return;
+  loadText(await file.text(), file.name.replace(/\.dxf$/i, ''));
+});
+
+$('sample').addEventListener('click', () => loadText(sampleDxf(), 'Sample House 30x20'));
+
+$('generate').addEventListener('click', () => {
+  if (!parsed) return;
+  try {
+    const { config, warnings } = buildHouseConfig(parsed, {
+      projectName,
+      scaleMultiplier: parseFloat($<HTMLInputElement>('scale').value) || 1,
+      wallHeightFt: parseFloat($<HTMLInputElement>('wallHeight').value) || 10,
+      wallThicknessFt: 0.75,
+    });
+    lastConfig = config;
+    viewer.load(config);
+    $('empty').hidden = true;
+    $('toolbar').hidden = false;
+    $('exportSection').hidden = false;
+    $('warnings').innerHTML = warnings.map((w) => `<li>${w}</li>`).join('');
+  } catch (err) {
+    $('warnings').innerHTML = `<li>${err instanceof Error ? err.message : String(err)}</li>`;
+  }
+});
+
+document.querySelectorAll<HTMLButtonElement>('#toolbar .mode').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#toolbar .mode').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    viewer.setMode(btn.dataset.mode as ViewMode);
+  });
+});
+
+$('downloadJson').addEventListener('click', () => {
+  if (!lastConfig) return;
+  const blob = new Blob([JSON.stringify(lastConfig, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'house-config.json';
+  a.click();
+  URL.revokeObjectURL(a.href);
+});

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>VMAKITEC ArchViz Converter — 2D Plan to 3D Walkthrough</title>
+  </head>
+  <body>
+    <header>
+      <div class="brand">VMAKITEC <span>ArchViz Converter</span></div>
+      <div class="tag">Upload a 2D DXF floor plan → exact 3D walkthrough</div>
+    </header>
+    <main>
+      <aside id="panel">
+        <section>
+          <h2>1 · 2D plan</h2>
+          <label class="upload" for="file">Upload DXF file</label>
+          <input id="file" type="file" accept=".dxf" hidden />
+          <button id="sample" class="secondary">Load sample plan (30′ × 20′)</button>
+          <p class="hint">ASCII DXF with walls on a <code>WALL</code> layer, openings on
+          <code>DOOR</code> / <code>WINDOW</code> layers. DWG/PDF/image come in later phases.</p>
+          <p id="fileName" class="file-name"></p>
+        </section>
+        <section id="confirmSection" hidden>
+          <h2>2 · Confirm</h2>
+          <canvas id="plan2d" width="520" height="380"></canvas>
+          <div id="stats" class="stats"></div>
+          <label>Scale correction ×
+            <input id="scale" type="number" step="0.01" min="0.001" value="1" />
+          </label>
+          <label>Wall height (ft)
+            <input id="wallHeight" type="number" step="0.5" min="6" max="20" value="10" />
+          </label>
+          <ul id="warnings" class="warnings"></ul>
+          <button id="generate" class="primary">Generate 3D walkthrough</button>
+        </section>
+        <section id="exportSection" hidden>
+          <h2>3 · Export</h2>
+          <button id="downloadJson" class="secondary">Download HouseConfig JSON</button>
+        </section>
+      </aside>
+      <div id="stage">
+        <div id="toolbar" hidden>
+          <button data-mode="orbit" class="mode active">Exterior</button>
+          <button data-mode="dollhouse" class="mode">Dollhouse</button>
+          <button data-mode="walk" class="mode">Walk (WASD)</button>
+        </div>
+        <canvas id="view3d"></canvas>
+        <div id="empty">Your 3D walkthrough will appear here.<br />Start with the sample plan, or upload a DXF.</div>
+      </div>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
