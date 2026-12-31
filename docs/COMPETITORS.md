@@ -30,3 +30,30 @@ Yes — similar products exist. None is an exact copy of our direction
 Sources: planto3d.in/blog/floor-plan-to-3d-model, briqarc.com,
 sketch2space.com/docs/best-floor-plan-sketch-to-3d-tools,
 github.com/CubiCasa/CubiCasa5k (checked 2027-01-01; vendor claims).
+
+## Open source — what we can utilize (checked 2027-01-01)
+Products above (planto3D, BriqArc, Planner 5D, Cedreo, Sketch2Space,
+Archilogic) are closed-source: cannot copy/use their code; only use as a
+paying customer if they offer it.
+
+Commercial-safe building blocks:
+- Three.js (MIT) — already our viewer.
+- ezdxf (MIT) — server-side DXF read/write if we add a backend.
+- ACadSharp (MIT) — DWG/DXF reading candidate.
+- IfcOpenShell (LGPL-3.0) — IFC export; use as separate library/process.
+- web-ifc (MPL-2.0) — browser IFC.
+- Innerscene drawings (CC0), cadkit (MIT/Apache) — test corpus.
+- ResPlan dataset (CC BY 4.0, code MIT) — training data candidate.
+- synthetic-floorplan-walls (Apache-2.0 code+weights, synthetic-trained).
+
+Research-only (do NOT ship in paid product):
+- CubiCasa5K dataset/code/weights (CC BY-NC), FloorPlanCAD (CC BY-NC),
+  Structured3D (non-commercial), PlanFormer weights (CC BY-NC-SA).
+- Raster2Seq: code MIT (usable), pretrained weights CC BY-NC (not usable
+  commercially) — train our own weights on synthetic/licensed data.
+- LibreDWG (GPL), Neural Floorplan (GPL) — copyleft obligations, avoid
+  embedding in proprietary product.
+
+Utilization plan: keep our engine; add ezdxf/ACadSharp for DWG later,
+IfcOpenShell for IFC export, Raster2Seq-style architecture trained on our
+synthetic paired generator + CC BY/CC0 data.
