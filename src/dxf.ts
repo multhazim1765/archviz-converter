@@ -44,6 +44,7 @@ const INSUNITS_TO_FEET: Record<number, number> = {
 
 function layerKind(layer: string): 'wall' | 'door' | 'window' | 'other' {
   const l = layer.toUpperCase();
+  if (l.includes('PATT') || l.includes('HATCH') || l.includes('BORDER') || l.includes('GRID')) return 'other';
   if (/(^|[-_ ])(DOOR|DR)([-_ ]|$)/.test(l) || l.includes('DOOR')) return 'door';
   if (l.includes('WINDOW') || l.includes('OPEN') || l.includes('GLAZ') || /(^|[-_ ])WIN([-_ ]|$)/.test(l)) return 'window';
   if (l.includes('WALL')) return 'wall';
@@ -98,21 +99,41 @@ export function parseDxf(text: string): ParsedDxf {
     }
   }
 
-  // Entities
+  // Entities + block definitions (real plans often INSERT the plan as a block)
   const entities: RawEntity[] = [];
-  let inEntities = false;
+  const blockDefs = new Map<string, { base: [number, number]; entities: RawEntity[] }>();
+  let section = '';
   let current: RawEntity | null = null;
+  let currentBlock: { name: string; base: [number, number]; entities: RawEntity[] } | null = null;
   for (let i = 0; i < all.length; i++) {
     const [code, value] = all[i];
     const v = value.trim();
-    if (code === 2 && v === 'ENTITIES') inEntities = true;
-    if (!inEntities) continue;
+    if (code === 2 && current?.type === 'SECTION') { section = v; continue; }
     if (code === 0) {
-      if (v === 'ENDSEC') break;
+      if (v === 'ENDSEC') { section = ''; current = null; currentBlock = null; continue; }
+      if (section === 'BLOCKS' && v === 'BLOCK') {
+        currentBlock = { name: '', base: [0, 0], entities: [] };
+        current = { type: v, codes: new Map() };
+        continue;
+      }
+      if (section === 'BLOCKS' && v === 'ENDBLK') {
+        if (currentBlock && currentBlock.name && !currentBlock.name.startsWith('*')) {
+          blockDefs.set(currentBlock.name, { base: currentBlock.base, entities: currentBlock.entities });
+        }
+        currentBlock = null;
+        current = null;
+        continue;
+      }
       current = { type: v, codes: new Map() };
-      entities.push(current);
+      if (section === 'ENTITIES') entities.push(current);
+      else if (section === 'BLOCKS' && currentBlock) currentBlock.entities.push(current);
     } else if (current) {
       pushCode(current, code, value);
+      if (currentBlock && current.type === 'BLOCK') {
+        if (code === 2) currentBlock.name = v;
+        if (code === 10) currentBlock.base[0] = parseFloat(value) || 0;
+        if (code === 20) currentBlock.base[1] = parseFloat(value) || 0;
+      }
     }
   }
 
@@ -179,19 +200,22 @@ export function parseDxf(text: string): ParsedDxf {
     polylinePoints = [];
   };
 
-  for (const e of entities) {
-    const layer = str(e, 8, '0').trim();
+  type PtFn = (x: number, y: number) => [number, number];
+  const processEntities = (list: RawEntity[], xf: PtFn, inheritedLayer: string, depth: number) => {
+  for (const e of list) {
+    const rawLayer = str(e, 8, '0').trim();
+    const layer = rawLayer === '0' && inheritedLayer ? inheritedLayer : rawLayer;
     switch (e.type) {
       case 'LINE':
         flushPolyline(false);
-        addSegment(layer, num(e, 10), num(e, 20), num(e, 11), num(e, 21));
+        addSegment(layer, ...xf(num(e, 10), num(e, 20)), ...xf(num(e, 11), num(e, 21)));
         break;
       case 'LWPOLYLINE': {
         flushPolyline(false);
         const xs = (e.codes.get(10) ?? []).map((v) => parseFloat(v));
         const ys = (e.codes.get(20) ?? []).map((v) => parseFloat(v));
         const closed = (parseInt(str(e, 70, '0'), 10) & 1) === 1;
-        const pts = xs.map((x, i) => [x, ys[i] ?? 0] as [number, number]);
+        const pts = xs.map((x, i) => xf(x, ys[i] ?? 0));
         addPolyline(layer, pts, closed);
         break;
       }
@@ -201,7 +225,7 @@ export function parseDxf(text: string): ParsedDxf {
         polylinePoints = [];
         break;
       case 'VERTEX':
-        if (polylineLayer !== null) polylinePoints.push([num(e, 10), num(e, 20)]);
+        if (polylineLayer !== null) polylinePoints.push(xf(num(e, 10), num(e, 20)));
         break;
       case 'SEQEND':
         flushPolyline(false);
@@ -214,13 +238,32 @@ export function parseDxf(text: string): ParsedDxf {
         const roomLike =
           raw.length >= 3 && raw.length <= 28 && /[A-Za-z]{3,}/.test(raw) &&
           !/(m²|mm|overall|not for construction|sample plan)/i.test(raw);
-        if (roomLike) labels.push({ text: raw, at: [f(num(e, 10)), f(num(e, 20))], layer });
+        if (roomLike) { const [lx, ly] = xf(num(e, 10), num(e, 20)); labels.push({ text: raw, at: [f(lx), f(ly)], layer }); }
+        break;
+      }
+      case 'INSERT': {
+        flushPolyline(false);
+        const def = blockDefs.get(str(e, 2).trim());
+        if (def && depth < 4) {
+          const ix = num(e, 10); const iy = num(e, 20);
+          const sx = num(e, 41, 1) || 1; const sy = num(e, 42, 1) || 1;
+          const rot = (num(e, 50) * Math.PI) / 180;
+          const cos = Math.cos(rot); const sin = Math.sin(rot);
+          const child: PtFn = (x, y) => {
+            const dx = (x - def.base[0]) * sx;
+            const dy = (y - def.base[1]) * sy;
+            return xf(ix + dx * cos - dy * sin, iy + dx * sin + dy * cos);
+          };
+          processEntities(def.entities, child, layer, depth + 1);
+        }
         break;
       }
       default:
         break;
     }
   }
+  };
+  processEntities(entities, (x, y) => [x, y], '', 0);
   flushPolyline(false);
 
   let walls = wallSegs;
@@ -233,5 +276,13 @@ export function parseDxf(text: string): ParsedDxf {
   if (doorSegs.length === 0) warnings.push('No door layer found — no door openings will be cut.');
   if (windowSegs.length === 0) warnings.push('No window layer found — no window openings will be cut.');
 
-  return { walls, doors: doorSegs, windows: windowSegs, labels, unitFactorToFeet, unitSource, warnings };
+  // Drop sheet/title labels that sit outside the plan itself.
+  let keptLabels = labels;
+  if (walls.length > 0) {
+    const xs = walls.flatMap((s) => [s.start[0], s.end[0]]);
+    const ys = walls.flatMap((s) => [s.start[1], s.end[1]]);
+    const [minX, maxX, minY, maxY] = [Math.min(...xs) - 2, Math.max(...xs) + 2, Math.min(...ys) - 2, Math.max(...ys) + 2];
+    keptLabels = labels.filter((l) => l.at[0] >= minX && l.at[0] <= maxX && l.at[1] >= minY && l.at[1] <= maxY);
+  }
+  return { walls, doors: doorSegs, windows: windowSegs, labels: keptLabels, unitFactorToFeet, unitSource, warnings };
 }

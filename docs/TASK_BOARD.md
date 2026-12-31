@@ -66,3 +66,10 @@ one task at a time and update this file when done.
       corner trims, window sills, and a floor selector (All floors / GF /
       Floor 1 / Floor 2 / Terrace) — selecting a floor shows only that
       floor in dollhouse view. Screenshots verified; tests pass.
+- [x] TASK-010 (2027-01-01, Jarvis): Downloaded free CC0 G+6 apartment DXF
+      set from Innerscene (ground stilt, typical floor, terrace). Files
+      insert the plan as a BLOCK, so parser gained BLOCK/INSERT expansion
+      (transform, inherited layer), A-WALL-PATT exclusion, and sheet-label
+      filtering. Verified: 78.7 x 52.5 ft exact, typical floor 364 walls /
+      26 doors / 57 windows / 30 room labels; stacked building screenshot
+      + floor-wise view verified.
