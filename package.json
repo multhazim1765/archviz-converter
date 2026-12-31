@@ -1,1 +1,24 @@
-{"dependencies":{"three":"^0.170.0"},"description":"VMAKITEC ArchViz Converter — upload a 2D DXF floor plan, get an exact 3D walkthrough","devDependencies":{"@types/three":"^0.170.0","typescript":"^5.6.3","vite":"^5.4.11","vitest":"^2.1.5"},"name":"archviz-converter","private":true,"scripts":{"build":"tsc --noEmit && vite build","dev":"vite","preview":"vite preview","test":"vitest run"},"type":"module","version":"0.1.0"}
+{
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "description": "VMAKITEC ArchViz Converter \u2014 upload a 2D DXF floor plan, get an exact 3D walkthrough",
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/three": "^0.170.0",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.5"
+  },
+  "name": "archviz-converter",
+  "private": true,
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "dev": "vite",
+    "preview": "vite preview",
+    "test": "vitest run tests/converter.test.ts",
+    "test:e2e": "playwright test"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

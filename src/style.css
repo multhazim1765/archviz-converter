@@ -30,3 +30,5 @@ label input { width: 90px; padding: 6px; border-radius: 6px; border: 1px solid #
   #stage { min-height: 55vh; }
   .tag { display: none; }
 }
+
+[hidden] { display: none !important; }

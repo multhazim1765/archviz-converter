@@ -48,3 +48,34 @@ describe('HouseConfig builder', () => {
     expect(warnings.some((w) => w.includes('assumed defaults'))).toBe(true);
   });
 });
+
+describe('real-world DXF variations', () => {
+  it('parses LWPOLYLINE walls (closed rectangle)', () => {
+    const dxf = [
+      '0','SECTION','2','ENTITIES',
+      '0','LWPOLYLINE','8','A-WALL','90','4','70','1',
+      '10','0','20','0','10','10','20','0','10','10','20','8','10','0','20','8',
+      '0','ENDSEC','0','EOF','',
+    ].join('\n');
+    const parsed = parseDxf(dxf);
+    expect(parsed.walls).toHaveLength(4);
+    expect(parsed.unitSource).toBe('assumed-feet');
+    expect(parsed.warnings.some((w) => w.includes('assumed to be feet'))).toBe(true);
+  });
+
+  it('falls back to all lines when there is no WALL layer, with a warning', () => {
+    const dxf = sampleDxf().replaceAll('WALL', 'PLAN');
+    const parsed = parseDxf(dxf);
+    expect(parsed.walls.length).toBeGreaterThan(0);
+    expect(parsed.warnings.some((w) => w.includes('No WALL layer'))).toBe(true);
+  });
+
+  it('skips an opening that is not on any wall instead of inventing one', () => {
+    const dxf = sampleDxf().replace('10\n13\n20\n0', '10\n13\n20\n100');
+    const { config, warnings } = buildHouseConfig(parseDxf(dxf), {
+      projectName: 'X', scaleMultiplier: 1, wallHeightFt: 10, wallThicknessFt: 0.75,
+    });
+    expect(config.openings.length).toBeLessThan(11);
+    expect(warnings.some((w) => w.includes('not on any wall'))).toBe(true);
+  });
+});

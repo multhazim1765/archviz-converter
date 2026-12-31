@@ -33,3 +33,13 @@ one task at a time and update this file when done.
       HouseConfig builder with opening attachment + warnings, Three.js
       viewer (Exterior/Dollhouse/Walk WASD + collision), sample plan,
       6 tests passing, production build verified. Preview shown to Aham.
+- [x] TASK-006 (2026-12-31, Jarvis): Full check at Aham's request — unit
+      tests expanded to 9 (LWPOLYLINE, no-WALL-layer fallback, stray
+      opening skipped), Playwright e2e added (`npm run test:e2e`): real
+      file upload of samples/sample-house-30x20.dxf -> 2D confirm
+      (30.0x20.0 ft, 8 walls, 5 doors, 6 windows) -> Generate -> Exterior,
+      Dollhouse, Walk+WASD screenshots visually inspected -> exported
+      HouseConfig JSON verified (30x20, 11 openings). Bugs found & fixed:
+      hidden panels showing due to CSS display override, door panels
+      blocking walkthrough, dark interiors, tsconfig pulling in e2e specs.
+      Still unvalidated: a real AutoCAD DXF (TASK-001).

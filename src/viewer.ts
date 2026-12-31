@@ -40,7 +40,8 @@ export class Viewer {
     sun.shadow.camera.left = -60; sun.shadow.camera.right = 60;
     sun.shadow.camera.top = 60; sun.shadow.camera.bottom = -60;
     this.scene.add(sun);
-    this.scene.add(new THREE.HemisphereLight('#cfe6ff', '#8a7a5f', 0.9));
+    this.scene.add(new THREE.HemisphereLight('#cfe6ff', '#8a7a5f', 1.15));
+    this.scene.add(new THREE.AmbientLight('#ffffff', 0.45)); // interiors stay readable under the roof
 
     canvas.addEventListener('pointerdown', (e) => {
       this.dragging = true; this.lastX = e.clientX; this.lastY = e.clientY;
@@ -188,7 +189,7 @@ export class Viewer {
       if (o.sillHeight > 0) piece(o.offset, o.offset + o.width, 0, o.sillHeight); // sill under window
       piece(o.offset, o.offset + o.width, o.sillHeight + o.height, wall.height); // lintel
       cursor = Math.max(cursor, o.offset + o.width);
-      // simple frame + glass/door panel so openings read clearly
+      if (o.type === 'door') continue; // doors stay open for the walkthrough
       const mid = o.offset + o.width / 2;
       const panel = new THREE.Mesh(
         new THREE.BoxGeometry(o.width, o.height, 0.08),
